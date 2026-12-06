@@ -11,5 +11,7 @@ data class SessionTiming(
     val retryMs: Long = 350L,
     val reactionMs: Long = 650L,
     val challengeSuccessMs: Long = 750L,
-    val deadlineGraceMs: Long = 90_000L
+    val deadlineGraceMs: Long = 90_000L,
+    /** An unanswered stop challenge rings the alarm again once it has been quiet this long. */
+    val challengeIdleMs: Long = 90_000L
 )

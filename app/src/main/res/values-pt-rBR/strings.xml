@@ -15,6 +15,7 @@
     <string name="alarm_scheduled_tomorrow">Alarme definido para amanhã às %1$s</string>
     <string name="alarm_scheduled_day">Alarme definido para %1$s às %2$s</string>
     <string name="alarm_schedule_failed">Não foi possível agendar este alarme. Verifique as permissões de alarme e tente novamente.</string>
+    <string name="alarm_update_failed">Não foi possível atualizar este alarme. Tente novamente.</string>
     <string name="enabled_label">Ativado</string>
     <string name="delete">Excluir</string>
     <string name="save">Salvar</string>

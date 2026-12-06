@@ -62,6 +62,24 @@ class ConversationEngineTest {
     }
 
     @Test
+    fun `startSession instructions carry the prior-day summary`() = runTest {
+        val instructions = slot<String>()
+        coEvery { client.respond(capture(instructions), any()) } returns reply("Morning!")
+
+        engine.startSession(now)
+
+        assertTrue(instructions.captured.contains("called mom"))
+    }
+
+    @Test
+    fun `startSession still greets when the prior-day summary cannot be read`() = runTest {
+        coEvery { memory.yesterdaySummary() } throws IllegalStateException("db closed")
+        coEvery { client.respond(any(), any()) } returns reply("Morning!")
+
+        assertEquals("Morning!", engine.startSession(now))
+    }
+
+    @Test
     fun `respond sends history plus new user turn`() = runTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)

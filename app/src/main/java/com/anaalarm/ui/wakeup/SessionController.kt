@@ -154,6 +154,7 @@ class SessionController(
     private var routineJob: Job? = null
     private var reactionJob: Job? = null
     private var challengeJob: Job? = null
+    private var challengeIdleJob: Job? = null
     private val speechReadyCallback: () -> Unit = { if (!isClosing()) microphoneReady = true }
     private val speechActivityCallback: (Boolean) -> Unit = { active ->
         if (!isClosing()) { speechActive = active; if (active) react(com.anaalarm.ui.avatar.AvatarMood.ACKNOWLEDGING) }
@@ -742,9 +743,30 @@ class SessionController(
         cancelListenCycle(stopRecognizer = true)
         deadlineJob?.cancel()
         turnInFlight = false
+        armChallengeIdle()
+    }
+
+    /**
+     * The challenge pauses the conversation and its deadline. If the alarm is already quiet and
+     * nobody answers, ring it again so an abandoned challenge cannot let the user fall back
+     * asleep. Every challenge interaction restarts the countdown.
+     */
+    private fun armChallengeIdle() {
+        challengeIdleJob?.cancel()
+        if (alarmId < 1L) return
+        challengeIdleJob = scope.launch {
+            delay(timing.challengeIdleMs)
+            if (activeChallenge == null || challengeSolved || isClosing() || disposed) return@launch
+            if (!alarmFallbackStopped.get()) return@launch
+            Log.i(TAG, "Stop challenge idle; ringing alarmId=$alarmId again")
+            alarmFallbackStopped.set(false)
+            runCatching { com.anaalarm.alarm.AlarmService.start(app, alarmId) }
+                .onFailure { Log.w(TAG, "Unable to ring the alarm again", it) }
+        }
     }
 
     private fun resumeAfterChallenge() {
+        challengeIdleJob?.cancel(); challengeIdleJob = null
         if (isClosing()) return
         if (conversationFailed) { status = SessionStatus.ENDED; return }
         if (!routineActive && !conversationEngine.sessionStarted) {
@@ -760,7 +782,7 @@ class SessionController(
     }
 
     /** Memory challenge: the user saw the code and is ready to type it back. */
-    fun beginChallengeAnswer() { dismissal.beginChallengeAnswer(); challengeWrong = false }
+    fun beginChallengeAnswer() { dismissal.beginChallengeAnswer(); challengeWrong = false; if (activeChallenge != null) armChallengeIdle() }
 
     private fun repeatChallengePrompt() {
         val challenge = activeChallenge ?: return
@@ -783,6 +805,7 @@ class SessionController(
             return
         }
         stopChallengeVoice()
+        armChallengeIdle()
         partialUserText = ""
         voiceHint = app.getString(R.string.status_listening)
         app.speechInput.startListening(languageTag)
@@ -809,6 +832,7 @@ class SessionController(
         val correct = dismissal.submitChallengeAnswer(typed)
         challengeWrong = !correct
         challengeSolved = correct
+        if (correct) { challengeIdleJob?.cancel(); challengeIdleJob = null } else armChallengeIdle()
         react(if (correct) com.anaalarm.ui.avatar.AvatarMood.HAPPY else com.anaalarm.ui.avatar.AvatarMood.REASSURING)
         if (correct) challengeJob = scope.launch { delay(timing.challengeSuccessMs); completeChallengeStop() }
         return correct
@@ -912,6 +936,7 @@ class SessionController(
         reactionJob?.cancel(); reactionJob = null
         buddyReaction = null
         challengeJob?.cancel(); challengeJob = null
+        challengeIdleJob?.cancel(); challengeIdleJob = null
         startupJob?.cancel()
         startupJob = null
         turns.cancel()

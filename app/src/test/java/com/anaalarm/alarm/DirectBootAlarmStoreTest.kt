@@ -46,6 +46,32 @@ class DirectBootAlarmStoreTest {
     }
 
     @Test
+    fun `stale enabled snapshot cannot revive an unacknowledged one shot retirement`() {
+        val oneShot = DirectBootAlarm(43L, 7, 0, 0, 10)
+        store.upsert(oneShot)
+        store.retireOneShot(43L)
+
+        // A reconcile that read Room before the post-fire disable committed still sees it enabled.
+        store.upsert(oneShot)
+        store.replaceEnabled(listOf(oneShot))
+
+        assertFalse(store.get(43L)!!.enabledForRearm)
+        assertTrue(store.enabledAlarms().isEmpty())
+    }
+
+    @Test
+    fun `acknowledged one shot retirement can be re-enabled by the user`() {
+        val oneShot = DirectBootAlarm(44L, 7, 0, 0, 10)
+        store.upsert(oneShot)
+        store.retireOneShot(44L)
+        store.acknowledgeRetirement(44L)
+
+        store.upsert(oneShot)
+
+        assertTrue(store.get(44L)!!.enabledForRearm)
+    }
+
+    @Test
     fun `retired one shot is excluded from rearm but retains snooze duration`() {
         store.upsert(DirectBootAlarm(42L, 7, 0, 0, 11))
 

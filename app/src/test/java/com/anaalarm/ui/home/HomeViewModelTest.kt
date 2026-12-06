@@ -214,4 +214,32 @@ class HomeViewModelTest {
         assertEquals("A fresh recap", vm.recap.value)
     }
 
+
+    @Test
+    fun `delete failure is reported instead of crashing`() = runTest {
+        val alarm = AlarmEntity(id = 3, hour = 7, minute = 0)
+        every { scheduler.cancel(alarm) } throws IllegalStateException("mirror write failed")
+        val collected = mutableListOf<HomeNotice>()
+        val job = launch { vm.notices.collect { collected.add(it) } }
+
+        vm.deleteAlarm(alarm)
+        advanceUntilIdle()
+        job.cancel()
+
+        assertEquals(listOf(HomeNotice.AlarmUpdateFailed), collected)
+    }
+
+    @Test
+    fun `toggle storage failure is reported instead of crashing`() = runTest {
+        val alarm = AlarmEntity(id = 4, hour = 7, minute = 0, enabled = true)
+        coEvery { memory.setAlarmEnabled(4, false) } throws IllegalStateException("db closed")
+        val collected = mutableListOf<HomeNotice>()
+        val job = launch { vm.notices.collect { collected.add(it) } }
+
+        vm.toggleAlarm(alarm)
+        advanceUntilIdle()
+        job.cancel()
+
+        assertEquals(listOf(HomeNotice.AlarmUpdateFailed), collected)
+    }
 }

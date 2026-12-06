@@ -139,4 +139,37 @@ class SessionControllerControlsTest {
         assertEquals(SessionStatus.ENDED, f.controller.status)
         f.controller.dispose()
     }
+
+    @Test fun `abandoned challenge after the alarm went quiet rings the alarm again`() = runTest {
+        val f = Fixture(backgroundScope, challenge = 1)
+        f.controller.start(); runCurrent()
+        f.controller.interrupt()
+        f.controller.requestStop()
+        assertNotNull(f.controller.activeChallenge)
+
+        advanceTimeBy(SessionTiming().challengeIdleMs - 1); runCurrent()
+        verify(exactly = 0) { f.app.startForegroundService(any()) }
+
+        advanceTimeBy(2); runCurrent()
+        verify(exactly = 1) {
+            f.app.startForegroundService(match {
+                it.action == "com.anaalarm.action.START_ALARM_SERVICE" &&
+                    it.getLongExtra(com.anaalarm.alarm.AlarmReceiver.EXTRA_ALARM_ID, -1L) == 12L
+            })
+        }
+        assertNotNull(f.controller.activeChallenge)
+        f.controller.dispose()
+    }
+
+    @Test fun `cancelled challenge does not ring the alarm again`() = runTest {
+        val f = Fixture(backgroundScope, challenge = 1)
+        f.controller.start(); runCurrent()
+        f.controller.interrupt()
+        f.controller.requestStop()
+        f.controller.dismissChallenge()
+
+        advanceTimeBy(SessionTiming().challengeIdleMs + 1); runCurrent()
+        verify(exactly = 0) { f.app.startForegroundService(any()) }
+        f.controller.dispose()
+    }
 }
