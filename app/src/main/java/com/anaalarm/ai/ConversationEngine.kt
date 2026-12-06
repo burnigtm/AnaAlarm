@@ -39,13 +39,21 @@ class ConversationEngine(
             sessionId = memory.beginSession()
             sessionStartedAtMillis = System.currentTimeMillis()
             val settings = settingsStore.settings.first()
+            // Prior-day recap lets the companion follow up on yesterday's promises; optional.
+            val yesterday = try {
+                memory.yesterdaySummary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
             val streaks = runCatching {
                 memory.habitStreaks(settings.habits)
             }.getOrDefault(emptyMap())
             instructions = PromptBuilder.buildInstructions(
                 settings = settings,
                 now = now,
-                yesterday = "",
+                yesterday = yesterday,
                 habitStreaks = streaks
             )
             turnCount = 0

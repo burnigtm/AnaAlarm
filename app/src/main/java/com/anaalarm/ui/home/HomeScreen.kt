@@ -119,6 +119,7 @@ fun HomeScreen(
         vm.notices.collect { notice ->
             val message = when (notice) {
                 HomeNotice.PrioritySaveFailed -> context.getString(R.string.routine_save_failed)
+                HomeNotice.AlarmUpdateFailed -> context.getString(R.string.alarm_update_failed)
                 is HomeNotice.ScheduleFailed -> when (notice.reason) {
                     AlarmScheduleResult.Failed.Reason.EXACT_ALARM_PERMISSION_REQUIRED ->
                         context.getString(R.string.perm_alarm_denied)

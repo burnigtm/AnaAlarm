@@ -12,7 +12,10 @@ if (-not $Serial) {
     if ($available.Count -ne 1) { throw 'Specify -Serial when zero or multiple devices are connected.' }
     $Serial = $available[0]
 }
-function Invoke-Adb { & $adb -s $Serial @args }
+# Windows PowerShell 5.1 turns redirected native stderr (adb progress such as "N files pulled")
+# into terminating errors under 'Stop'. Native failures are checked through `$LASTEXITCODE instead.
+function Invoke-Native { $ErrorActionPreference = 'Continue'; $exe, $rest = $args; & $exe @rest }
+function Invoke-Adb { Invoke-Native $adb -s $Serial @args }
 $api = (Invoke-Adb shell getprop ro.build.version.sdk).Trim()
 if ($api -notmatch '^\d+$') { throw "Device $Serial is unavailable." }
 $artifactDir = Join-Path $root "artifacts\device-api-$api\$(Get-Date -Format yyyyMMdd-HHmmss)"
@@ -21,7 +24,7 @@ $priorJavaOptions = $env:JAVA_TOOL_OPTIONS
 try {
     $env:JAVA_TOOL_OPTIONS = "$priorJavaOptions -Djdk.net.unixdomain.tmpdir=$root/.gradle -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStoreType=Windows-ROOT"
     if (-not $SkipBuild) {
-        & .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+        Invoke-Native .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
         if ($LASTEXITCODE -ne 0) { throw 'APK build failed.' }
     }
     Invoke-Adb install -r -t app/build/outputs/apk/debug/app-debug.apk | Out-Null
@@ -75,7 +78,10 @@ try {
     $exitStatus = $LASTEXITCODE
     $output | Set-Content (Join-Path $artifactDir 'instrumentation.log')
     $output | Set-Content (Join-Path $root 'adb-instrument.log')
-    python scripts/ci/check-instrumentation.py results (Join-Path $artifactDir 'instrumentation.log') --filter "$Filter"
+    # PowerShell 5.1 drops empty native arguments, so pass --filter only when one was given.
+    $checkArgs = @('scripts/ci/check-instrumentation.py', 'results', (Join-Path $artifactDir 'instrumentation.log'))
+    if ($Filter) { $checkArgs += @('--filter', $Filter) }
+    Invoke-Native python @checkArgs
     $checkStatus = $LASTEXITCODE
     $text = $output -join "`n"
     $skipCount = @($output | Where-Object { $_ -match '^INSTRUMENTATION_STATUS_CODE: -(3|4)\s*$' }).Count

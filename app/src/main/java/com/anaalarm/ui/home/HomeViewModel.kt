@@ -8,6 +8,7 @@ import com.anaalarm.alarm.AlarmTriggerCalculator
 import com.anaalarm.data.AlarmEntity
 import com.anaalarm.data.MemoryStore
 import com.anaalarm.data.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,8 @@ import java.time.LocalDateTime
 
 sealed interface HomeNotice {
     data object PrioritySaveFailed : HomeNotice
+    /** Toggling or deleting an alarm failed in storage; the list keeps its last real state. */
+    data object AlarmUpdateFailed : HomeNotice
     data class ScheduleFailed(val reason: AlarmScheduleResult.Failed.Reason) : HomeNotice
 }
 
@@ -130,28 +133,46 @@ class HomeViewModel(
 
     fun deleteAlarm(alarm: AlarmEntity) {
         viewModelScope.launch {
-            scheduler.cancel(alarm)
-            memory.deleteAlarm(alarm.id)
+            // Mirror commits and Room writes can throw; an uncaught failure here would crash
+            // the app from viewModelScope instead of telling the user.
+            try {
+                scheduler.cancel(alarm)
+                memory.deleteAlarm(alarm.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _notices.emit(HomeNotice.AlarmUpdateFailed)
+            }
         }
     }
 
     fun toggleAlarm(alarm: AlarmEntity) {
         viewModelScope.launch {
-            val enabled = !alarm.enabled
-            memory.setAlarmEnabled(alarm.id, enabled)
-            val updated = memory.getAlarm(alarm.id) ?: alarm.copy(enabled = enabled)
-            if (enabled) {
-                val result = scheduler.schedule(updated)
-                if (result is AlarmScheduleResult.Failed) {
-                    // The switch must represent reality: an alarm that the OS rejected is not
-                    // enabled. Keeping it disabled also prevents a misleading boot re-arm.
-                    memory.setAlarmEnabled(alarm.id, false)
-                    scheduler.cancel(updated)
-                    _notices.emit(HomeNotice.ScheduleFailed(result.reason))
-                }
-            } else {
-                scheduler.cancel(updated)
+            try {
+                applyToggle(alarm)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _notices.emit(HomeNotice.AlarmUpdateFailed)
             }
+        }
+    }
+
+    private suspend fun applyToggle(alarm: AlarmEntity) {
+        val enabled = !alarm.enabled
+        memory.setAlarmEnabled(alarm.id, enabled)
+        val updated = memory.getAlarm(alarm.id) ?: alarm.copy(enabled = enabled)
+        if (enabled) {
+            val result = scheduler.schedule(updated)
+            if (result is AlarmScheduleResult.Failed) {
+                // The switch must represent reality: an alarm that the OS rejected is not
+                // enabled. Keeping it disabled also prevents a misleading boot re-arm.
+                memory.setAlarmEnabled(alarm.id, false)
+                scheduler.cancel(updated)
+                _notices.emit(HomeNotice.ScheduleFailed(result.reason))
+            }
+        } else {
+            scheduler.cancel(updated)
         }
     }
 

@@ -55,6 +55,7 @@ abstract class AnaDatabase : RoomDatabase() {
                     )
                     .addCallback(rawMessageRetentionCallback())
                     .addCallback(usageRetentionCallback())
+                    .addCallback(habitEventRetentionCallback())
                     .build()
                     .also { instance = it }
             }
@@ -229,6 +230,20 @@ abstract class AnaDatabase : RoomDatabase() {
             }
         }
 
+        /** Streaks read 60 days of marks; older marks can never count again. */
+        internal fun habitEventRetentionCallback(
+            today: () -> java.time.LocalDate = java.time.LocalDate::now
+        ): Callback = object : Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                db.execSQL(
+                    "DELETE FROM habit_events WHERE date < ?",
+                    arrayOf<Any>(today().minusDays(HABIT_RETENTION_DAYS).toString())
+                )
+            }
+        }
+
+        internal const val HABIT_RETENTION_DAYS = 60L
         internal const val RAW_MESSAGE_RETENTION_MS = 7L * 24 * 60 * 60 * 1_000
         internal const val USAGE_RETENTION_MS = 90L * 24 * 60 * 60 * 1_000
     }

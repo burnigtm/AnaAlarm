@@ -423,6 +423,16 @@ class DeepSeekClientTest {
     }
 
     @Test
+    fun `streaming transport leaves the whole-stream deadline to streamRespond`() {
+        val okHttp = DeepSeekClient.defaultStreamingOkHttp()
+
+        assertEquals(0, okHttp.callTimeoutMillis)
+        assertEquals(10_000, okHttp.connectTimeoutMillis)
+        assertEquals(20_000, okHttp.readTimeoutMillis)
+        assertEquals(false, okHttp.retryOnConnectionFailure)
+    }
+
+    @Test
     fun `release-shaped transport omits http logging interceptor`() {
         val okHttp = DeepSeekClient.defaultOkHttp(enableHttpLogging = false)
         assertTrue(

@@ -175,6 +175,21 @@ class AlarmSchedulerTest {
     }
 
     @Test
+    fun `stale reconcile schedule does not rearm a one shot that just fired`() {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        val oneShot = AlarmEntity(id = 73, hour = 7, minute = 15, days = 0)
+        scheduler.schedule(oneShot)
+        scheduler.handleDirectBootFiredAlarm(73)
+
+        // Startup reconcile read Room before AlarmReceiver's async disable and re-schedules it.
+        val result = scheduler.schedule(oneShot)
+
+        assertFalse(result is AlarmScheduleResult.Scheduled)
+        assertFalse(scheduler.directBootSnapshot(73)!!.enabledForRearm)
+        verify(exactly = 1) { alarmManager.setAlarmClock(any(), any()) }
+    }
+
+    @Test
     fun `locked repeating alarm is rearmed from the device snapshot`() {
         every { alarmManager.canScheduleExactAlarms() } returns true
         val alarm = AlarmEntity(id = 72, hour = 8, minute = 5, days = 0b0111110)

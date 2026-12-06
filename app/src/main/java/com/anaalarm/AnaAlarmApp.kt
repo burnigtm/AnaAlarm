@@ -39,7 +39,10 @@ class AnaAlarmApp : Application() {
                 "AI stack accessed before ensureCredentialStorage() (device still locked?)"
             }
             return deepSeekClientInstance ?: synchronized(this) {
-                deepSeekClientInstance ?: DeepSeekClient(settingsStore).also {
+                deepSeekClientInstance ?: DeepSeekClient(
+                    settingsStore,
+                    streamApi = DeepSeekClient.defaultApi(client = DeepSeekClient.defaultStreamingOkHttp())
+                ).also {
                     deepSeekClientInstance = it
                 }
             }

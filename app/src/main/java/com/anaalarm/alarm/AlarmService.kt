@@ -70,29 +70,46 @@ class AlarmService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        instanceRunning = true
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val alarmId = intent?.getLongExtra(AlarmReceiver.EXTRA_ALARM_ID, -1L) ?: -1L
+
+        // Stop commands arrive through startService() (notification action or [stop]), never
+        // startForegroundService(), so they carry no startForeground() obligation. Handling them
+        // before the foreground re-post keeps the ringing alarm's notification intact.
+        when (intent?.action) {
+            ACTION_STOP -> {
+                pendingStopForAlarmId = NO_PENDING_STOP
+                requestUserStop()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_ALARM -> {
+                // Id-scoped: a stop for an alarm that is no longer the one ringing must not
+                // silence the newer overlapping delivery that now owns this service.
+                if (alarmId >= 0L && activeAlarmId >= 0L && alarmId != activeAlarmId) {
+                    Log.i(TAG, "Ignoring stop for alarmId=$alarmId; alarmId=$activeAlarmId is ringing")
+                } else {
+                    stopAlarm()
+                }
+                return START_NOT_STICKY
+            }
+        }
+
         val notificationId =
             Notifications.ALARM_NOTIFICATION_ID_BASE + alarmId.toInt().coerceAtLeast(0)
 
-        // The service is always launched with startForegroundService(), so startForeground()
-        // must happen unconditionally and first — including stop/invalid-id paths. Skipping it
-        // crashes the process with ForegroundServiceDidNotStartInTimeException on API 26+.
-        val contentPending = if (alarmId >= 0L) {
-            activityPendingIntent(alarmId.toInt() + 10_000, alarmId)
-        } else {
-            activityPendingIntent(0, -1L)
-        }
+        // Start commands are launched with startForegroundService(), so startForeground() must
+        // happen unconditionally and first — including the invalid-id path. Skipping it crashes
+        // the process with ForegroundServiceDidNotStartInTimeException on API 26+.
+        val contentPending = activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_CONTENT), alarmId)
         val previousNotificationId = activeNotificationId
         startAsForeground(notificationId, buildSessionNotification(this, contentPending))
         if (previousNotificationId >= 0 && previousNotificationId != notificationId) {
             NotificationManagerCompat.from(this).cancel(previousNotificationId)
-        }
-
-        if (intent?.action == ACTION_STOP) {
-            pendingStopForAlarmId = NO_PENDING_STOP
-            stopAlarm()
-            return START_NOT_STICKY
         }
 
         // A stop queued while this start was still in flight applies only to this exact alarm,
@@ -113,7 +130,7 @@ class AlarmService : Service() {
             return START_NOT_STICKY
         }
 
-        val fullScreenPending = activityPendingIntent(alarmId.toInt(), alarmId)
+        val fullScreenPending = activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_FULL_SCREEN), alarmId)
         val fullContentPending = contentPending
 
         val audioAlreadyActive = fallbackActive
@@ -170,6 +187,7 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
+        instanceRunning = false
         stopFallbackAlarm()
         ringtoneExecutor.shutdownNow()
         removeForegroundNotification()
@@ -373,6 +391,44 @@ class AlarmService : Service() {
         playbackWakeLock = null
     }
 
+    /**
+     * Notification "Stop". An alarm configured with a dismissal challenge must be proven awake in
+     * [WakeUpActivity], so the action brings that screen forward and keeps ringing instead of
+     * silencing it. The Room lookup runs on the ringtone worker, never the main thread.
+     */
+    private fun requestUserStop() {
+        val alarmId = activeAlarmId
+        if (alarmId < 0L || !fallbackActive) {
+            stopAlarm()
+            return
+        }
+        val lookup = runCatching {
+            ringtoneExecutor.execute {
+                val challenge = challengeLookup(this, alarmId)
+                handler.post {
+                    if (activeAlarmId != alarmId) return@post
+                    if (challenge == DismissalChallenges.Type.NONE.code) {
+                        stopAlarm()
+                    } else {
+                        Log.i(TAG, "Notification stop needs the challenge for alarmId=$alarmId")
+                        runCatching {
+                            sendWakeUp(activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_FULL_SCREEN), alarmId))
+                        }.onFailure { Log.w(TAG, "Unable to open the dismissal challenge", it) }
+                    }
+                }
+            }
+        }
+        if (lookup.isFailure) stopAlarm()
+    }
+
+    /** Challenge code from the credential-protected row; locked devices have no challenge UI. */
+    private fun storedChallengeCode(alarmId: Long): Int {
+        val app = applicationContext as? AnaAlarmApp ?: return DismissalChallenges.Type.NONE.code
+        if (!app.isUserUnlocked() || !app.ensureCredentialStorage()) return DismissalChallenges.Type.NONE.code
+        return runCatching { runBlocking { app.memoryStore.getAlarm(alarmId)?.challengeType } }
+            .getOrNull() ?: DismissalChallenges.Type.NONE.code
+    }
+
     private fun stopAlarm() {
         Log.i(TAG, "Stopping active fallback alarmId=$activeAlarmId")
         stopFallbackAlarm()
@@ -464,6 +520,7 @@ class AlarmService : Service() {
         private const val TAG = "AnaAlarm"
         private const val ACTION_START = "com.anaalarm.action.START_ALARM_SERVICE"
         private const val ACTION_STOP = "com.anaalarm.action.STOP_ALARM_SERVICE"
+        private const val ACTION_STOP_ALARM = "com.anaalarm.action.STOP_ALARM_ID"
         private const val EXTRA_DELIVERY_STARTED_NANOS = "extra_delivery_started_nanos"
         private const val STOP_REQUEST_CODE = 69_999
 
@@ -495,6 +552,15 @@ class AlarmService : Service() {
         @Volatile
         private var fallbackActiveForTest = false
 
+        /** Resolves an alarm's challenge code off the main thread; replaceable in JVM tests. */
+        @Volatile
+        internal var challengeLookup: (AlarmService, Long) -> Int =
+            { service, alarmId -> service.storedChallengeCode(alarmId) }
+
+        /** True between onCreate and onDestroy of this process's service instance. */
+        @Volatile
+        private var instanceRunning = false
+
         /** Process-local signal used by the end-to-end alarm contract test. */
         internal fun isFallbackActiveForTest(): Boolean = fallbackActiveForTest
 
@@ -507,6 +573,26 @@ class AlarmService : Service() {
                 ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
             }
 
+        internal const val WAKE_KIND_FULL_SCREEN = 0x1000_0000
+        internal const val WAKE_KIND_CONTENT = 0x2000_0000
+
+        /** Distinct per (alarm, kind): FLAG_UPDATE_CURRENT must never rewrite another alarm's extras. */
+        internal fun wakeRequestCode(alarmId: Long, kind: Int): Int =
+            (alarmId xor (alarmId ushr 32)).toInt() xor kind
+
+        internal fun startIntent(context: Context, alarmId: Long, deliveredAtNanos: Long): Intent =
+            Intent(context, AlarmService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(AlarmReceiver.EXTRA_ALARM_ID, alarmId)
+                .putExtra(EXTRA_DELIVERY_STARTED_NANOS, deliveredAtNanos)
+
+        internal fun stopIntent(context: Context, alarmId: Long): Intent =
+            Intent(context, AlarmService::class.java).setAction(ACTION_STOP_ALARM)
+                .putExtra(AlarmReceiver.EXTRA_ALARM_ID, alarmId)
+
+        internal fun userStopIntent(context: Context): Intent =
+            Intent(context, AlarmService::class.java).setAction(ACTION_STOP)
+
         fun start(
             context: Context,
             alarmId: Long,
@@ -517,10 +603,7 @@ class AlarmService : Service() {
             if (pendingStopForAlarmId == alarmId) {
                 pendingStopForAlarmId = NO_PENDING_STOP
             }
-            val intent = Intent(context, AlarmService::class.java)
-                .setAction(ACTION_START)
-                .putExtra(AlarmReceiver.EXTRA_ALARM_ID, alarmId)
-                .putExtra(EXTRA_DELIVERY_STARTED_NANOS, deliveredAtNanos)
+            val intent = startIntent(context, alarmId, deliveredAtNanos)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -543,6 +626,13 @@ class AlarmService : Service() {
             if (effective != NO_PENDING_STOP) {
                 pendingStopForAlarmId = effective
                 pendingStopAtElapsedMs = SystemClock.elapsedRealtime()
+            }
+            // A running service may already ring a newer overlapping alarm; deliver an id-scoped
+            // command so it can ignore a stale stop. The app is foreground while the service is,
+            // so startService() is permitted; any refusal falls back to stopping the service.
+            if (alarmId >= 0L && instanceRunning) {
+                val delivered = runCatching { context.startService(stopIntent(context, alarmId)) }
+                if (delivered.isSuccess) return
             }
             context.stopService(Intent(context, AlarmService::class.java))
         }

@@ -72,23 +72,23 @@ internal class DirectBootAlarmStore(
         allLocked().filterNot { it.enabledForRearm }.sortedBy { it.id }
     }
 
-    /** Writes one enabled snapshot, preserving any in-flight snooze count for the same id. */
-    fun upsert(alarm: DirectBootAlarm) = synchronized(preferences) {
+    /**
+     * Writes one enabled snapshot, preserving any in-flight snooze count for the same id, and
+     * returns the stored snapshot. A one-shot retired by a delivery whose Room disable has not
+     * been acknowledged yet stays retired: the caller's "enabled" view predates that delivery.
+     */
+    fun upsert(alarm: DirectBootAlarm): DirectBootAlarm = synchronized(preferences) {
         val existing = get(alarm.id)
-        commitOrThrow(
-            preferences.edit().putString(
-                key(alarm.id),
-                encode(
-                    alarm.copy(
-                        enabledForRearm = true,
-                        // schedule()/reconcile rewrites must not erase an active snooze chain;
-                        // only the explicit post-fire reset zeroes the counter.
-                        snoozeCount = existing?.snoozeCount ?: alarm.snoozeCount,
-                        pendingSnoozeAtMillis = existing?.pendingSnoozeAtMillis ?: alarm.pendingSnoozeAtMillis
-                    )
-                )
-            )
+        if (existing != null && keepsPendingRetirement(existing, alarm)) return@synchronized existing
+        val stored = alarm.copy(
+            enabledForRearm = true,
+            // schedule()/reconcile rewrites must not erase an active snooze chain;
+            // only the explicit post-fire reset zeroes the counter.
+            snoozeCount = existing?.snoozeCount ?: alarm.snoozeCount,
+            pendingSnoozeAtMillis = existing?.pendingSnoozeAtMillis ?: alarm.pendingSnoozeAtMillis
         )
+        commitOrThrow(preferences.edit().putString(key(alarm.id), encode(stored)))
+        stored
     }
 
     fun remove(alarmId: Long) = synchronized(preferences) {
@@ -116,6 +116,8 @@ internal class DirectBootAlarmStore(
             .filter { it.enabledForRearm && it.id !in enabled }
             .forEach { editor.remove(key(it.id)) }
         enabled.values.forEach { alarm ->
+            val current = existing[alarm.id]
+            if (current != null && keepsPendingRetirement(current, alarm)) return@forEach
             editor.putString(
                 key(alarm.id),
                 encode(
@@ -209,6 +211,14 @@ internal class DirectBootAlarmStore(
         }
         return alarms
     }
+
+    /**
+     * True while [existing] is a one-shot retired by a delivery that Room has not acknowledged.
+     * An incoming one-shot snapshot then comes from a Room read taken before the post-fire
+     * disable, so it must not re-enable the alarm (that would re-arm it for the next day).
+     */
+    private fun keepsPendingRetirement(existing: DirectBootAlarm, incoming: DirectBootAlarm): Boolean =
+        !existing.enabledForRearm && !existing.retirementAcknowledged && incoming.days == 0
 
     private fun commitOrThrow(editor: SharedPreferences.Editor) {
         check(editor.commit()) { "Could not persist the direct-boot alarm mirror" }

@@ -143,7 +143,9 @@ class StreamFailedException(val detail: String?) :
 class DeepSeekClient(
     private val settingsStore: SettingsStore,
     private val api: DeepSeekApi = defaultApi(),
-    private val requestTimeoutMillis: Long = DEFAULT_REQUEST_TIMEOUT_MILLIS
+    private val requestTimeoutMillis: Long = DEFAULT_REQUEST_TIMEOUT_MILLIS,
+    /** Transport for SSE turns; production passes [defaultStreamingOkHttp] (no call timeout). */
+    private val streamApi: DeepSeekApi = api
 ) {
     init {
         require(requestTimeoutMillis > 0) { "requestTimeoutMillis must be positive" }
@@ -315,7 +317,7 @@ class DeepSeekClient(
         try {
             val result = withTimeoutOrNull(streamTimeoutMillis) {
                 currentCoroutineContext().ensureActive()
-                val response = api.createResponseStream("Bearer $key", request)
+                val response = streamApi.createResponseStream("Bearer $key", request)
                 val subtype = response.contentType()?.subtype?.lowercase()
                 if (subtype != EVENT_STREAM_SUBTYPE) {
                     closeStreamResponse(response)
@@ -508,6 +510,16 @@ class DeepSeekClient(
             }
             return DebugTls.applyIfDebug(builder).build()
         }
+
+        /**
+         * The shared transport's 20 s call timeout spans the whole response body, which would
+         * cut a stream long before its [DEFAULT_STREAM_TIMEOUT_MILLIS] deadline. Streams keep the
+         * per-read timeout and rely on streamRespond's coroutine deadline for the total.
+         */
+        fun defaultStreamingOkHttp(enableHttpLogging: Boolean = BuildConfig.DEBUG): OkHttpClient =
+            defaultOkHttp(enableHttpLogging).newBuilder()
+                .callTimeout(0, TimeUnit.MILLISECONDS)
+                .build()
 
         /** Reports only presence and length; no key characters are ever included. */
         fun maskKey(key: String): String {

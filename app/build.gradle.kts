@@ -89,6 +89,10 @@ android {
                 excludes = listOf("jdk.internal.*")
             }
             test.jvmArgs("-Djdk.attach.allowAttachSelf=true", "-XX:+EnableDynamicAgentLoading")
+            // Robolectric downloads android-all runtime jars itself (one repository, no fallback);
+            // use the same Maven Central mirror as settings.gradle.kts to avoid HTTP 429 in CI.
+            test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            test.systemProperty("robolectric.dependency.repo.id", "MavenCentralMirror")
         }
     }
 
