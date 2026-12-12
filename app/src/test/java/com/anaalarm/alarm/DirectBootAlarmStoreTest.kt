@@ -152,6 +152,41 @@ class DirectBootAlarmStoreTest {
     }
 
     @Test
+    fun `beginning a one shot firing resets the budget and retires it in one write`() {
+        store.upsert(DirectBootAlarm(32L, 7, 0, 0, 10, maxSnoozes = 3))
+        store.recordSnooze(32L, 5_000L)
+
+        val fired = store.beginFiring(32L, retire = true)!!
+
+        assertEquals(0, fired.snoozeCount)
+        assertEquals(0L, fired.pendingSnoozeAtMillis)
+        assertEquals(false, fired.enabledForRearm)
+        assertEquals(fired, store.get(32L))
+    }
+
+    @Test
+    fun `beginning a repeating firing resets the budget and keeps it armed`() {
+        store.upsert(DirectBootAlarm(33L, 7, 0, 0b0111110, 10, maxSnoozes = 3))
+        store.recordSnooze(33L, 5_000L)
+
+        val fired = store.beginFiring(33L, retire = false)!!
+
+        assertEquals(0, fired.snoozeCount)
+        assertEquals(true, fired.enabledForRearm)
+        assertEquals(fired, store.get(33L))
+        assertNull(store.beginFiring(404L, retire = true))
+    }
+
+    @Test
+    fun `clearing an absent pending snooze leaves the snapshot unchanged`() {
+        val stored = store.upsert(DirectBootAlarm(34L, 7, 0, 0, 10))
+        store.clearPendingSnooze(34L)
+        assertEquals(stored, store.get(34L))
+        store.clearPendingSnooze(404L)
+        assertNull(store.get(404L))
+    }
+
+    @Test
     fun `snooze counter increments and resets durably`() {
         store.upsert(DirectBootAlarm(30L, 7, 0, 0, 10, maxSnoozes = 2))
 

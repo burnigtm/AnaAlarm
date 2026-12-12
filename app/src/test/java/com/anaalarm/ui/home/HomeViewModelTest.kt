@@ -63,6 +63,8 @@ class HomeViewModelTest {
         coEvery { memory.todaySummary() } returns ""
         coEvery { memory.habitsForDate(any()) } returns emptyList()
         coEvery { memory.habitStreaks(any(), any()) } returns emptyMap()
+        every { memory.dailyLogs } returns flowOf(emptyList())
+        every { memory.priorities } returns flowOf(emptyList())
         everyAlarms()
         vm = HomeViewModel(memory, scheduler, settingsStore)
     }
@@ -77,7 +79,15 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun `deleteAlarm cancels scheduler then deletes from store`() = runTest {
+    fun `failed database deletion leaves alarm registered`() = runTest {
+        coEvery { memory.deleteAlarm(3L) } throws IllegalStateException("write failed")
+        vm.deleteAlarm(AlarmEntity(id = 3, hour = 7, minute = 0))
+        advanceUntilIdle()
+        verify(exactly = 0) { scheduler.cancel(any()) }
+    }
+
+    @Test
+    fun `deleteAlarm deletes from store and cancels scheduler`() = runTest {
         val alarm = AlarmEntity(id = 3, hour = 7, minute = 0, enabled = true)
 
         vm.deleteAlarm(alarm)
@@ -201,7 +211,7 @@ class HomeViewModelTest {
         vm = HomeViewModel(memory, scheduler, settingsStore)
         advanceUntilIdle()
 
-        assertEquals(com.anaalarm.ui.avatar.Avatars.DEFAULT, vm.buddy.value)
+        assertEquals(com.anaalarm.model.Avatars.DEFAULT, vm.buddy.value)
     }
     @Test fun `recap refreshes when a completed session changes the daily log`() = runTest {
         val logs = MutableStateFlow(emptyList<com.anaalarm.data.DailyLogEntity>())

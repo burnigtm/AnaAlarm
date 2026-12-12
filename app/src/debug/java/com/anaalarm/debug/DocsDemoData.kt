@@ -4,7 +4,7 @@ import com.anaalarm.AnaAlarmApp
 import com.anaalarm.alarm.DismissalChallenges
 import com.anaalarm.data.Pronouns
 import com.anaalarm.data.Tones
-import com.anaalarm.ui.avatar.Avatars
+import com.anaalarm.model.Avatars
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.LocalDateTime

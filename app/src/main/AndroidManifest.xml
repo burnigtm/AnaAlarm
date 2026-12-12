@@ -70,6 +70,16 @@
             android:taskAffinity=""
             android:theme="@style/Theme.AnaAlarm.WakeUp" />
 
+        <receiver android:name=".alarm.SunriseReceiver" android:exported="false" />
+        <activity
+            android:name=".ui.morning.SunriseActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.AnaAlarm.WakeUp" />
+
         <service
             android:name=".alarm.AlarmService"
             android:directBootAware="true"

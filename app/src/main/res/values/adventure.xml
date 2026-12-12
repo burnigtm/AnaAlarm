@@ -1,0 +1,46 @@
+<resources>
+    <string-array name="morning_chapters">
+        <item>The brass bell</item>
+        <item>A brass bell glints in the reeds. Its rim is engraved with two tiny maps.</item>
+        <item>The familiar bell returns on a red ribbon. There is a new map inside.</item>
+        <item>If that bell belongs to a fish, I have questions.</item>
+        <item>Follow the river</item>
+        <item>Climb the ridge</item>
+        <item>The last ferry</item>
+        <item>Mist parts around a little ferry with a sail made of starlight. The bell fits its mast.</item>
+        <item>Above the clouds a little ferry floats beside the summit. The bell fits its mast.</item>
+        <item>No captain. Do you think we need a license?</item>
+        <item>Drift through the mist</item>
+        <item>Catch the high wind</item>
+        <item>The observatory</item>
+        <item>The ferry docks by a flooded observatory. Its telescope points to an empty patch of sky.</item>
+        <item>The ferry lands on a rooftop observatory. Its telescope points to an empty patch of sky.</item>
+        <item>Someone misplaced a whole constellation.</item>
+        <item>Check the reflection</item>
+        <item>Polish the lens</item>
+        <item>The lost island</item>
+        <item>In the water a constellation appears upside down. One star is blinking from an island.</item>
+        <item>Through the clean lens a missing star blinks from a floating island.</item>
+        <item>It’s sending us a message. Three short flashes, then a sneeze.</item>
+        <item>Row to shore</item>
+        <item>Fly a kite across</item>
+        <item>A pocket of light</item>
+        <item>A little star is caught in a fishing net on the beach. The knots loosen as you hum.</item>
+        <item>The kite returns with a tiny star tangled in its tail. The knots loosen as you hum.</item>
+        <item>I know exactly one song. Luckily, so does the star.</item>
+        <item>Sing a lullaby</item>
+        <item>Ring the bell</item>
+        <item>A path home</item>
+        <item>Your song draws a trail of lanterns across the bay. The little star wants to follow it home.</item>
+        <item>The bell calls a flock of glowing birds. The little star wants to follow them home.</item>
+        <item>One last job for our ferry.</item>
+        <item>Sail west</item>
+        <item>Sail up</item>
+        <item>The seventh light</item>
+        <item>At the horizon, sea meets sky. The star slips back into its constellation and leaves a silver feather.</item>
+        <item>At the highest cloud the star rejoins its constellation and leaves a tiny golden feather.</item>
+        <item>Somewhere, a telescope finally has something to see.</item>
+        <item>Send a map downstream</item>
+        <item>Tie a map to a kite</item>
+    </string-array>
+</resources>

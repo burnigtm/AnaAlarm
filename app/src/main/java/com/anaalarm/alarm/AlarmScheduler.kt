@@ -8,16 +8,21 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
-import com.anaalarm.AnaAlarmApp
 import com.anaalarm.MainActivity
 import com.anaalarm.data.AlarmEntity
+import com.anaalarm.data.AlarmSource
 import com.anaalarm.ui.wakeup.WakeUpActivity
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface AlarmScheduleResult {
     data class Scheduled(
@@ -48,21 +53,26 @@ sealed interface FiredAlarmResult {
     data object AlarmNotFound : FiredAlarmResult
 }
 
+/**
+ * @param alarmSource credential-protected alarm rows. A provider, because they only exist after
+ *   first unlock; it is invoked only on unlocked paths and never by the direct-boot methods.
+ * @param scope owner of fire-and-forget reconciliation launched by [rescheduleAll]/[rescheduleNext].
+ * @param refreshWidgets pushes the next-alarm widget; batched to one call per reconcile pass.
+ */
 class AlarmScheduler(
     private val context: Context,
     private val alarmManager: AlarmManager =
         context.getSystemService(Context.ALARM_SERVICE) as AlarmManager,
-    directBootPreferencesName: String = DirectBootAlarmStore.PREFERENCES_NAME
+    directBootPreferencesName: String = DirectBootAlarmStore.PREFERENCES_NAME,
+    private val alarmSource: () -> AlarmSource,
+    private val scope: CoroutineScope,
+    private val refreshWidgets: () -> Unit = { NextAlarmWidgetProvider.updateAll(context) }
 ) {
 
     private val directBootStore = DirectBootAlarmStore(context, directBootPreferencesName)
 
-    /**
-     * Serializes unlocked reconciliation with post-fire Room handling. Without it, a process
-     * started by an alarm delivery reconciles from a Room snapshot taken before the delivery's
-     * one-shot disable and re-arms that alarm.
-     */
-    private val firedStateMutex = Mutex()
+    private val widgetBatchDepth = AtomicInteger()
+    private val widgetDirty = AtomicBoolean()
 
     fun canScheduleExact(): Boolean =
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -145,6 +155,9 @@ class AlarmScheduler(
             cancelRegular(alarm.id)
             return AlarmScheduleResult.Cancelled
         }
+        if (result is AlarmScheduleResult.Scheduled) {
+            Sunrise.schedule(context, alarmManager, alarm, result.triggerAtMillis)
+        }
         return result
     }
 
@@ -160,8 +173,7 @@ class AlarmScheduler(
 
     /** Schedules a fresh exact wake-up using the alarm's persisted snooze duration. */
     suspend fun scheduleSnooze(alarmId: Long): AlarmScheduleResult {
-        val app = context.applicationContext as AnaAlarmApp
-        val alarm = app.memoryStore.getAlarm(alarmId)
+        val alarm = alarmSource().getAlarm(alarmId)
             ?: return AlarmScheduleResult.Failed(
                 AlarmScheduleResult.Failed.Reason.ALARM_NOT_FOUND
             )
@@ -170,7 +182,7 @@ class AlarmScheduler(
 
     internal fun scheduleSnooze(
         alarm: AlarmEntity,
-        now: LocalDateTime = LocalDateTime.now()
+        now: Instant = Instant.now()
     ): AlarmScheduleResult {
         if (alarm.snoozeMinutes <= 0) {
             return AlarmScheduleResult.Failed(
@@ -198,7 +210,7 @@ class AlarmScheduler(
                 AlarmScheduleResult.Failed.Reason.EXACT_ALARM_PERMISSION_REQUIRED
             )
         }
-        val triggerAt = now.plusMinutes(alarm.snoozeMinutes.toLong())
+        val triggerAt = now.plusSeconds(60L * alarm.snoozeMinutes)
         val result = registerExactAlarm(alarm.id, triggerAt) { snoozePendingIntent(alarm.id) }
         // The counter lives in the device-protected mirror so caps survive reboots and are
         // enforced identically before and after first unlock.
@@ -216,7 +228,7 @@ class AlarmScheduler(
     /** Snoozes using only the device-protected snapshot; safe before first unlock. */
     internal fun scheduleDirectBootSnooze(
         alarmId: Long,
-        now: LocalDateTime = LocalDateTime.now()
+        now: Instant = Instant.now()
     ): AlarmScheduleResult {
         val alarm = directBootStore.get(alarmId)
             ?: return AlarmScheduleResult.Failed(
@@ -237,7 +249,7 @@ class AlarmScheduler(
                 AlarmScheduleResult.Failed.Reason.EXACT_ALARM_PERMISSION_REQUIRED
             )
         }
-        val triggerAt = now.plusMinutes(alarm.snoozeMinutes.toLong())
+        val triggerAt = now.plusSeconds(60L * alarm.snoozeMinutes)
         val result = registerExactAlarm(alarmId, triggerAt) { snoozePendingIntent(alarmId) }
         if (result is AlarmScheduleResult.Scheduled) {
             try {
@@ -267,25 +279,24 @@ class AlarmScheduler(
         if (alarmId < 0L) return
         alarmManager.cancel(snoozePendingIntent(alarmId))
         directBootStore.finishWakeSequence(alarmId)
-        NextAlarmWidgetProvider.updateAll(context)
+        widgetChanged()
     }
 
     internal fun directBootSnoozeMinutes(alarmId: Long): Int? =
         directBootStore.get(alarmId)?.snoozeMinutes
 
-    fun rescheduleNext(alarmId: Long): Job {
-        val app = context.applicationContext as AnaAlarmApp
-        return app.applicationScope.launch { runCatching { rescheduleNextNow(alarmId) } }
-    }
+    fun rescheduleNext(alarmId: Long): Job =
+        scope.launch { runCatching { rescheduleNextNow(alarmId) } }
 
-    fun rescheduleAll(): Job {
-        val app = context.applicationContext as AnaAlarmApp
-        return app.applicationScope.launch { runCatching { reconcileUnlockedNow() } }
-    }
+    /** Reconciles in the background, optionally after [delayMillis] (see [AlarmReceiver.startupReconcileDelayMs]). */
+    fun rescheduleAll(delayMillis: Long = 0L): Job =
+        scope.launch {
+            if (delayMillis > 0L) delay(delayMillis)
+            runCatching { reconcileUnlockedNow() }
+        }
 
-    suspend fun rescheduleNextNow(alarmId: Long): AlarmScheduleResult? {
-        val app = context.applicationContext as AnaAlarmApp
-        val alarm = app.memoryStore.getAlarm(alarmId)
+    suspend fun rescheduleNextNow(alarmId: Long): AlarmScheduleResult? = alarmStateMutex.withLock {
+        val alarm = alarmSource().getAlarm(alarmId)
         if (alarm == null) {
             directBootStore.remove(alarmId)
             cancelById(alarmId)
@@ -294,20 +305,18 @@ class AlarmScheduler(
         return schedule(alarm)
     }
 
-    suspend fun rescheduleAllNow(): List<AlarmScheduleResult> = reconcileUnlockedNow()
-
     /**
      * Applies locked-boot one-shot retirements to Room, then makes the device-protected mirror and
      * AlarmManager registrations exactly match current enabled credential-protected rows.
      */
-    suspend fun reconcileUnlockedNow(): List<AlarmScheduleResult> = firedStateMutex.withLock {
-        val app = context.applicationContext as AnaAlarmApp
+    suspend fun reconcileUnlockedNow(): List<AlarmScheduleResult> = alarmStateMutex.withLock { widgetBatch {
+        val rows = alarmSource()
         directBootStore.retiredOneShots().forEach { retired ->
-            val alarm = app.memoryStore.getAlarm(retired.id)
+            val alarm = rows.getAlarm(retired.id)
             val current = directBootStore.get(retired.id) ?: return@forEach
             if (current.enabledForRearm) return@forEach
             if (!current.retirementAcknowledged && alarm != null && alarm.days == 0 && alarm.enabled) {
-                app.memoryStore.setAlarmEnabled(retired.id, false)
+                rows.setAlarmEnabled(retired.id, false)
             }
             // Remove only after the credential-side retirement succeeds. A crash or Room failure
             // leaves the tombstone available for the next USER_UNLOCKED/BOOT_COMPLETED pass.
@@ -316,7 +325,7 @@ class AlarmScheduler(
         }
 
         val previouslyMirroredIds = directBootStore.enabledAlarms().mapTo(mutableSetOf()) { it.id }
-        val enabled = app.memoryStore.getEnabledAlarms()
+        val enabled = rows.getEnabledAlarms()
         val mirrorable = enabled.mapNotNull { alarm ->
             runCatching { alarm.toDirectBootAlarm() }.getOrNull()
         }
@@ -327,17 +336,18 @@ class AlarmScheduler(
         // reconciliation is a true three-way reconciliation rather than a mirror-only cleanup.
         (previouslyMirroredIds - desiredIds).forEach(::cancelById)
         enabled.map { schedule(it) } + reschedulePendingSnoozes()
-    }
+    } }
 
     /** Re-arms only device-protected enabled snapshots and never touches Room/DataStore. */
-    fun rescheduleDirectBootNow(): List<AlarmScheduleResult> =
+    fun rescheduleDirectBootNow(): List<AlarmScheduleResult> = widgetBatch {
         directBootStore.enabledAlarms().map(::scheduleDirectBoot) + reschedulePendingSnoozes()
+    }
 
     private fun reschedulePendingSnoozes(): List<AlarmScheduleResult> =
         directBootStore.pendingSnoozes().map { alarm ->
             // A snooze missed during reboot fires immediately after the device can schedule it.
             val millis = maxOf(alarm.pendingSnoozeAtMillis, System.currentTimeMillis() + 1_000L)
-            val trigger = java.time.Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDateTime()
+            val trigger = Instant.ofEpochMilli(millis)
             registerExactAlarm(alarm.id, trigger) { snoozePendingIntent(alarm.id) }
         }
 
@@ -348,13 +358,13 @@ class AlarmScheduler(
     suspend fun handleFiredAlarm(
         alarmId: Long,
         prepared: Boolean = false
-    ): FiredAlarmResult = firedStateMutex.withLock {
-        val app = context.applicationContext as AnaAlarmApp
-        val alarm = app.memoryStore.getAlarm(alarmId) ?: return@withLock FiredAlarmResult.AlarmNotFound
+    ): FiredAlarmResult = alarmStateMutex.withLock {
+        val rows = alarmSource()
+        val alarm = rows.getAlarm(alarmId) ?: return@withLock FiredAlarmResult.AlarmNotFound
         // A fresh delivery starts a new snooze budget.
         if (!prepared) runCatching { directBootStore.resetSnoozeCount(alarmId) }
         if (alarm.days == 0) {
-            app.memoryStore.setAlarmEnabled(alarmId, false)
+            rows.setAlarmEnabled(alarmId, false)
             if (!prepared) directBootStore.retireOneShot(alarmId)
             directBootStore.acknowledgeRetirement(alarmId)
             // The user can tap Snooze while this receiver's async Room work is still running.
@@ -373,13 +383,14 @@ class AlarmScheduler(
         val alarm = directBootStore.get(alarmId)
             ?.takeIf { it.enabledForRearm }
             ?: return FiredAlarmResult.AlarmNotFound
-        // A fresh delivery starts a new snooze budget (one-shots retire below anyway).
-        runCatching { directBootStore.resetSnoozeCount(alarmId) }
         if (alarm.days == 0) {
-            directBootStore.retireOneShot(alarmId)
+            // One write on the receiver's main thread: new snooze budget plus retirement.
+            directBootStore.beginFiring(alarmId, retire = true)
             cancelRegular(alarmId)
             return FiredAlarmResult.OneShotDisabled
         }
+        // A fresh delivery starts a new snooze budget.
+        runCatching { directBootStore.beginFiring(alarmId, retire = false) }
         return FiredAlarmResult.RepeatingRearmed(scheduleDirectBoot(alarm))
     }
 
@@ -408,10 +419,11 @@ class AlarmScheduler(
         cancelRegular(alarmId)
         alarmManager.cancel(snoozePendingIntent(alarmId))
         cancelLegacyPendingIntents(alarmId)
-        NextAlarmWidgetProvider.updateAll(context)
+        widgetChanged()
     }
 
     private fun cancelRegular(alarmId: Long) {
+        Sunrise.cancel(context, alarmManager, alarmId)
         alarmManager.cancel(pendingIntent(alarmId))
         alarmManager.cancel(showIntent(alarmId))
     }
@@ -445,11 +457,16 @@ class AlarmScheduler(
         alarmId: Long,
         triggerAt: LocalDateTime,
         operation: () -> PendingIntent
+    ): AlarmScheduleResult = registerExactAlarm(alarmId, triggerAt.atZone(ZoneId.systemDefault()).toInstant(), operation)
+
+    // Local times are ambiguous during a clock rollback. Never round-trip a snooze through one.
+    private fun registerExactAlarm(
+        alarmId: Long,
+        deadline: Instant,
+        operation: () -> PendingIntent
     ): AlarmScheduleResult {
-        val triggerAtMillis = triggerAt
-            .atZone(ZoneId.systemDefault())
-            .toInstant()
-            .toEpochMilli()
+        val triggerAtMillis = deadline.toEpochMilli()
+        val triggerAt = LocalDateTime.ofInstant(deadline, ZoneId.systemDefault())
         // Versions before the private production/debug action split used different identities.
         // Remove those tokens during the first schedule after upgrade so they cannot linger.
         cancelLegacyPendingIntents(alarmId)
@@ -458,8 +475,7 @@ class AlarmScheduler(
         return try {
             val clockInfo = AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent(alarmId))
             alarmManager.setAlarmClock(clockInfo, operation())
-            NextAlarmWidgetProvider.updateAll(context)
-            AlarmScheduleResult.Scheduled(triggerAt, triggerAtMillis)
+            AlarmScheduleResult.Scheduled(triggerAt, triggerAtMillis).also { widgetChanged() }
         } catch (error: SecurityException) {
             AlarmScheduleResult.Failed(
                 AlarmScheduleResult.Failed.Reason.EXACT_ALARM_PERMISSION_REQUIRED,
@@ -470,6 +486,24 @@ class AlarmScheduler(
                 AlarmScheduleResult.Failed.Reason.SYSTEM_ERROR,
                 error
             )
+        }
+    }
+
+    /**
+     * Refreshes the widget now, or once at the end of the enclosing [widgetBatch]. A widget
+     * failure must never turn a registered alarm into a reported scheduling failure.
+     */
+    private fun widgetChanged() {
+        if (widgetBatchDepth.get() > 0) widgetDirty.set(true)
+        else runCatching(refreshWidgets).onFailure { Log.w(TAG, "Widget refresh failed", it) }
+    }
+
+    private inline fun <T> widgetBatch(block: () -> T): T {
+        widgetBatchDepth.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            if (widgetBatchDepth.decrementAndGet() == 0 && widgetDirty.getAndSet(false)) widgetChanged()
         }
     }
 
@@ -553,3 +587,11 @@ private fun AlarmEntity.toDirectBootAlarm(): DirectBootAlarm = DirectBootAlarm(
     maxSnoozes = maxSnoozes,
     ringtoneUri = ringtoneUri
 )
+
+// All UI mutations and unlocked rescheduling share one writer, including after rotation.
+// Hold this only for storage and alarm registration, never while displaying a snackbar.
+private val alarmStateMutex = Mutex()
+
+internal suspend fun <T> mutateAlarm(block: suspend () -> T): T = alarmStateMutex.withLock {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { block() }
+}

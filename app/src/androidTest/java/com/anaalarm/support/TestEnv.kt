@@ -26,25 +26,14 @@ object TestEnv {
     val alarmManager: AlarmManager
         get() = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-    /**
-     * AlarmManager outlives the database, so cancelling only what is stored leaves earlier
-     * test alarms armed and hides later ones behind them in `nextAlarmClock`. Room autoincrement
-     * also survives `clearAllTables`, so ids walk past any small hardcoded window.
-     */
-    private val scheduledIdSpace: List<Long> = ((0L..500L) + (4000L..4100L)).toList()
-
+    /** Cover persisted, reboot-only and retired alarms without hundreds of binder calls
+     * for unrelated ids on every test. All test registrations use the app scheduler. */
     fun cancelAllScheduledAlarms() {
-        runBlocking {
-            runCatching {
-                app.memoryStore.alarms.first().forEach { app.alarmScheduler.cancel(it) }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            runCatching { alarmManager.cancelAll() }
-        }
-        scheduledIdSpace.forEach { id ->
-            runCatching { app.alarmScheduler.cancel(AlarmEntity(id = id, hour = 0, minute = 0)) }
-        }
+        val mirror = com.anaalarm.alarm.DirectBootAlarmStore(context)
+        val ids = runBlocking { app.memoryStore.alarms.first().map { it.id }.toMutableSet() }
+        (mirror.enabledAlarms() + mirror.retiredOneShots() + mirror.pendingSnoozes()).mapTo(ids) { it.id }
+        ids.forEach { app.alarmScheduler.cancel(AlarmEntity(id = it, hour = 0, minute = 0)) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) alarmManager.cancelAll()
     }
 
     /** Cancels every scheduled alarm and wipes all Room tables. */
@@ -59,6 +48,7 @@ object TestEnv {
     /** Restores factory settings so tests never inherit another test's configuration. */
     fun resetSettings() = runBlocking {
         val defaults = AppSettings()
+        app.settingsStore.setStoryDialogue(false)
         app.settingsStore.update(
             sessionMode = defaults.sessionMode,
             apiKey = defaults.apiKey,

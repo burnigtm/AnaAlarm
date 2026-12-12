@@ -76,7 +76,7 @@ class SessionControllerControlsTest {
     @Test fun `retry keeps failed session available and resends the accepted turn`() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.start(); runCurrent(); f.controller.interrupt()
-        coEvery { f.engine.respond("hello", any()) } throws ApiException("network error")
+        coEvery { f.engine.respond("hello", any()) } throws ApiException(com.anaalarm.ai.ApiError.Network)
         assertTrue(f.controller.submitText("hello")); runCurrent()
         assertTrue(f.controller.retryAvailable)
         coEvery { f.engine.respond("hello", any()) } returns "Welcome back"

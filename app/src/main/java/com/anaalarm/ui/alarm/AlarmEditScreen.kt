@@ -64,10 +64,8 @@ import com.anaalarm.R
 import com.anaalarm.alarm.AlarmScheduleResult
 import com.anaalarm.data.AlarmEntity
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.format.TextStyle
 import java.util.Locale
@@ -101,7 +99,14 @@ fun AlarmEditScreen(
     var showTimePicker by rememberSaveable { mutableStateOf(false) }
     var challengeType by rememberSaveable { mutableIntStateOf(0) }
     var maxSnoozes by rememberSaveable { mutableIntStateOf(0) }
-    var ringtoneUri by remember { mutableStateOf<String?>(null) }
+    var ringtoneUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var sunrise by rememberSaveable { mutableIntStateOf(0) }
+    var learning by rememberSaveable { mutableIntStateOf(0) }
+    var brief by rememberSaveable { mutableStateOf(false) }
+    // Persist stable resource names. Numeric resource IDs can change on an app upgrade.
+    fun soundUri(id: Int) = "android.resource://${context.packageName}/raw/${context.resources.getResourceEntryName(id)}"
+    val meadow = soundUri(R.raw.meadow)
+    val tide = soundUri(R.raw.tide)
 
     val ringtonePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -125,6 +130,9 @@ fun AlarmEditScreen(
             challengeType = existing.challengeType
             maxSnoozes = existing.maxSnoozes
             ringtoneUri = existing.ringtoneUri
+            sunrise = existing.sunriseMinutes
+            learning = existing.learningMode
+            brief = existing.briefGreeting
         } else {
             val now = java.time.LocalDateTime.now().plusMinutes(2)
             hour = now.hour
@@ -302,7 +310,8 @@ fun AlarmEditScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = ringtoneUri?.let { uri ->
-                        RingtoneManager.getRingtone(context, android.net.Uri.parse(uri))
+                        if (uri == meadow || uri == tide) context.getString(if (uri == meadow) R.string.meadow else R.string.tide)
+                        else RingtoneManager.getRingtone(context, android.net.Uri.parse(uri))
                             ?.getTitle(context)
                             ?: uri
                     } ?: context.getString(R.string.ringtone_default),
@@ -329,6 +338,43 @@ fun AlarmEditScreen(
                 }) {
                     Text(context.getString(R.string.ringtone_pick))
                 }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(meadow to R.string.meadow, tide to R.string.tide).forEach { (uri, label) ->
+                    FilterChip(ringtoneUri == uri, { ringtoneUri = uri }, { Text(context.getString(label)) })
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(context.getString(R.string.sunrise), style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.anaalarm.alarm.Sunrise.options.forEach { lead ->
+                    FilterChip(sunrise == lead, { sunrise = lead }, {
+                        Text(if (lead == 0) context.getString(R.string.dawn_off) else context.getString(R.string.dawn_lead, lead))
+                    })
+                }
+            }
+            Text(context.getString(R.string.dawn_hint), style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(18.dp))
+            Text(context.getString(R.string.morning_mode), style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(R.string.dawn_off, R.string.morning_ask, R.string.morning_auto).forEachIndexed { mode, label ->
+                    FilterChip(learning == mode, { learning = mode }, { Text(context.getString(label)) })
+                }
+            }
+            Text(context.getString(R.string.morning_hint), style = MaterialTheme.typography.bodySmall)
+            if (learning != 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(context.getString(R.string.morning_brief), Modifier.weight(1f))
+                    androidx.compose.material3.Switch(brief, { brief = it })
+                }
+                Text(context.getString(if (brief) R.string.morning_short_sample else R.string.morning_long_sample))
+                if (!isNew) TextButton(onClick = {
+                    scope.launch {
+                        val ok = runCatching { app.memoryStore.mornings.reset(alarmId) }.isSuccess
+                        snackbar.showSnackbar(context.getString(if (ok) R.string.morning_cleared else R.string.story_error))
+                    }
+                }) { Text(context.getString(R.string.morning_reset)) }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -365,8 +411,6 @@ fun AlarmEditScreen(
                         scope.launch {
                             if (saving) return@launch
                             saving = true
-                            var persistedId: Long? = null
-                            var outcomeHandled = false
                             val rollbackUnscheduledSave: suspend (Long) -> Unit = { id ->
                                 try {
                                     if (isNew) {
@@ -391,27 +435,34 @@ fun AlarmEditScreen(
                                 }
                             }
                             try {
-                                val savedId = app.memoryStore.upsertAlarm(
-                                    id = if (isNew) 0 else alarmId,
-                                    hour = hour,
-                                    minute = minute,
-                                    days = days,
-                                    snoozeMinutes = snooze,
-                                    enabled = if (isNew) true else enabled,
-                                    challengeType = challengeType,
-                                    maxSnoozes = maxSnoozes,
-                                    ringtoneUri = ringtoneUri
-                                )
-                                persistedId = savedId
-                                val alarm = app.memoryStore.getAlarm(savedId)
-                                val result = alarm?.let(app.alarmScheduler::schedule)
-                                    ?: AlarmScheduleResult.Failed(
-                                        AlarmScheduleResult.Failed.Reason.SYSTEM_ERROR
+                                val result = com.anaalarm.alarm.mutateAlarm {
+                                    val savedId = app.memoryStore.upsertAlarm(
+                                        id = if (isNew) 0 else alarmId,
+                                        hour = hour,
+                                        minute = minute,
+                                        days = days,
+                                        snoozeMinutes = snooze,
+                                        enabled = if (isNew) true else enabled,
+                                        challengeType = challengeType,
+                                        maxSnoozes = maxSnoozes,
+                                        ringtoneUri = ringtoneUri,
+                                        sunriseMinutes = sunrise,
+                                        learningMode = learning,
+                                        briefGreeting = learning != 0 && brief
                                     )
+                                    if (learning == 0) app.memoryStore.mornings.reset(savedId)
+                                    com.anaalarm.alarm.Sunrise.close(app, savedId)
+                                    val alarm = app.memoryStore.getAlarm(savedId)
+                                    val result = alarm?.let(app.alarmScheduler::schedule)
+                                        ?: AlarmScheduleResult.Failed(
+                                            AlarmScheduleResult.Failed.Reason.SYSTEM_ERROR
+                                        )
 
+                                    if (result is AlarmScheduleResult.Failed) rollbackUnscheduledSave(savedId)
+                                    result
+                                }
                                 when (result) {
                                     is AlarmScheduleResult.Scheduled -> {
-                                        outcomeHandled = true
                                         val timeStr = String.format(
                                             Locale.getDefault(),
                                             "%02d:%02d",
@@ -445,7 +496,6 @@ fun AlarmEditScreen(
                                     }
 
                                     AlarmScheduleResult.Cancelled -> {
-                                        outcomeHandled = true
                                         snackbar.showSnackbar(context.getString(R.string.saved))
                                         kotlinx.coroutines.delay(1400)
                                         onBack()
@@ -455,8 +505,6 @@ fun AlarmEditScreen(
                                         // Never leave an enabled database row that has no system
                                         // alarm. A failed new save is removed; an existing row is
                                         // retained disabled so the user's edits are not lost.
-                                        rollbackUnscheduledSave(savedId)
-                                        outcomeHandled = true
                                         val message = if (
                                             result.reason == AlarmScheduleResult.Failed.Reason
                                                 .EXACT_ALARM_PERMISSION_REQUIRED
@@ -469,19 +517,9 @@ fun AlarmEditScreen(
                                     }
                                 }
                             } catch (cancelled: CancellationException) {
-                                if (!outcomeHandled) {
-                                    persistedId?.let { id ->
-                                        withContext(NonCancellable) {
-                                            rollbackUnscheduledSave(id)
-                                        }
-                                    }
-                                }
                                 throw cancelled
                             } catch (_: Exception) {
-                                if (!outcomeHandled) {
-                                    persistedId?.let { rollbackUnscheduledSave(it) }
-                                    outcomeHandled = true
-                                }
+                                app.alarmScheduler.rescheduleAll()
                                 snackbar.showSnackbar(
                                     context.getString(R.string.alarm_schedule_failed)
                                 )

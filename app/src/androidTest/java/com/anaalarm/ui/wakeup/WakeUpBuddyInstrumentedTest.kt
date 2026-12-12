@@ -93,7 +93,7 @@ class WakeUpBuddyInstrumentedTest {
 
     @Test
     fun buddyMirrorsTheStoredSpeciesSelection() {
-        runBlocking { TestEnv.app.settingsStore.update(avatar = com.anaalarm.ui.avatar.Avatars.DINO) }
+        runBlocking { TestEnv.app.settingsStore.update(avatar = com.anaalarm.model.Avatars.DINO) }
         launchSession()
 
         compose.awaitText(str(R.string.no_api_key), timeoutMs = 40_000)
@@ -113,7 +113,7 @@ class WakeUpBuddyInstrumentedTest {
 
         compose.awaitText(str(R.string.no_api_key), timeoutMs = 40_000)
 
-        assertEquals(com.anaalarm.ui.avatar.Avatars.DEFAULT, storedWakeBuddy())
+        assertEquals(com.anaalarm.model.Avatars.DEFAULT, storedWakeBuddy())
     }
 
     @Test
@@ -134,6 +134,27 @@ class WakeUpBuddyInstrumentedTest {
 
         compose.onNodeWithTag(WAKE_BUDDY_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(WAKE_SNOOZE_TEST_TAG).assertIsDisplayed()
+    }
+
+    @Test
+    fun notificationStopOpensChallengeOnExistingSession() {
+        runBlocking {
+            TestEnv.app.settingsStore.update(apiKey = "sk-test")
+            server = FakeAiServer().also {
+                it.start()
+                it.installIntoApp()
+                it.enqueueReply("Welcome back, sleepyhead.")
+            }
+            TestEnv.app.memoryStore.upsertAlarm(46, 6, 45, 0, 10, true, challengeType = DismissalChallenges.Type.MATH.code)
+        }
+        launchSession(46)
+        compose.awaitText("Welcome back, sleepyhead.", timeoutMs = 40_000)
+        scenario?.onActivity { activity ->
+            activity.startActivity(com.anaalarm.alarm.AlarmService.wakeUpIntent(activity, 46)
+                .putExtra(com.anaalarm.alarm.AlarmService.EXTRA_SHOW_CHALLENGE, true))
+        }
+        compose.awaitText(str(R.string.challenge_title))
+        compose.onNodeWithTag(CHALLENGE_BUDDY_TEST_TAG).assertIsDisplayed()
     }
 
     @Test

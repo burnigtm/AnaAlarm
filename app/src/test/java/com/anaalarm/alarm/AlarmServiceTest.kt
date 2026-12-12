@@ -63,6 +63,7 @@ class AlarmServiceTest {
 
         assertTrue(AlarmService.isFallbackActiveForTest())
         val opened = shadowOf(app).nextStartedActivity
+        assertTrue(opened.getBooleanExtra(AlarmService.EXTRA_SHOW_CHALLENGE, false))
         assertEquals(WakeUpActivity::class.java.name, opened.component?.className)
         assertEquals(alarmId, opened.getLongExtra(AlarmReceiver.EXTRA_ALARM_ID, -1L))
     }

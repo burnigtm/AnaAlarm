@@ -170,6 +170,10 @@ class AlarmService : Service() {
         // second media/vibration loop for the same active alarm.
         if (alreadyRunning) return START_REDELIVER_INTENT
 
+        // The full-screen notification is already available. Start local playback
+        // before the second activity launch can queue work ahead of the first tone.
+        startFallbackAlarm(alarmId)
+        Sunrise.visible.value = null
         runCatching {
             sendWakeUp(fullScreenPending)
             Log.i(TAG, "WakeUp PendingIntent.send() ok for alarmId=$alarmId")
@@ -182,7 +186,6 @@ class AlarmService : Service() {
             }
         }
 
-        startFallbackAlarm(alarmId)
         return START_REDELIVER_INTENT
     }
 
@@ -310,7 +313,8 @@ class AlarmService : Service() {
         if (toneGenerator != null) return
         runCatching {
             toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-            handler.post(repeatTone)
+            // Both callers run on the service main thread. Queue only the repeats.
+            repeatTone.run()
         }.onFailure { error ->
             Log.e(TAG, "Generated alarm tone also failed", error)
             com.anaalarm.sentinel.SentinelEvents.record(com.anaalarm.sentinel.EventCode.ALARM_PLAYBACK_FAILED,
@@ -412,7 +416,7 @@ class AlarmService : Service() {
                     } else {
                         Log.i(TAG, "Notification stop needs the challenge for alarmId=$alarmId")
                         runCatching {
-                            sendWakeUp(activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_FULL_SCREEN), alarmId))
+                            sendWakeUp(activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_CHALLENGE), alarmId, true))
                         }.onFailure { Log.w(TAG, "Unable to open the dismissal challenge", it) }
                     }
                 }
@@ -482,8 +486,9 @@ class AlarmService : Service() {
         startForeground(notificationId, notification)
     }
 
-    private fun activityPendingIntent(requestCode: Int, alarmId: Long): PendingIntent {
+    private fun activityPendingIntent(requestCode: Int, alarmId: Long, challenge: Boolean = false): PendingIntent {
         val wakeIntent = wakeUpIntent(this, alarmId)
+        if (challenge) wakeIntent.putExtra(EXTRA_SHOW_CHALLENGE, true)
         val creatorOptions =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 ActivityOptions.makeBasic().apply {
@@ -562,7 +567,8 @@ class AlarmService : Service() {
         private var instanceRunning = false
 
         /** Process-local signal used by the end-to-end alarm contract test. */
-        internal fun isFallbackActiveForTest(): Boolean = fallbackActiveForTest
+        internal val isRinging: Boolean get() = fallbackActiveForTest
+        internal fun isFallbackActiveForTest(): Boolean = isRinging
 
         @SuppressLint("InlinedApi")
         @Suppress("DEPRECATION")
@@ -573,6 +579,8 @@ class AlarmService : Service() {
                 ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
             }
 
+        internal const val EXTRA_SHOW_CHALLENGE = "com.anaalarm.SHOW_CHALLENGE"
+        private const val WAKE_KIND_CHALLENGE = 0x3000_0000
         internal const val WAKE_KIND_FULL_SCREEN = 0x1000_0000
         internal const val WAKE_KIND_CONTENT = 0x2000_0000
 

@@ -127,8 +127,6 @@ interface DeepSeekApi {
     ): ResponseBody
 }
 
-open class ApiException(message: String) : Exception(message)
-
 /** One successful model turn: the visible reply plus the provider-reported token usage. */
 data class ModelReply(val text: String, val usage: ResponseUsage?)
 
@@ -154,12 +152,15 @@ class DeepSeekClient(
     suspend fun respond(instructions: String, history: List<ChatMessageItem>): ModelReply =
         respondWithLimit(instructions, history, MAX_OUTPUT_TOKENS)
 
+    internal suspend fun storyLine(instructions: String, history: List<ChatMessageItem>): ModelReply =
+        respondWithLimit(instructions, history, 64)
+
     suspend fun reflect(instructions: String, history: List<ChatMessageItem>): ModelReply =
         respondWithLimit(instructions, history, 512)
 
     private suspend fun respondWithLimit(instructions: String, history: List<ChatMessageItem>, maxOutputTokens: Int): ModelReply {
         val key = settingsStore.settings.first().apiKey.trim()
-        if (key.isBlank()) throw ApiException("no api key")
+        if (key.isBlank()) throw ApiException(ApiError.NoApiKey)
 
         val request = ResponsesRequest(
             instructions = instructions,
@@ -211,7 +212,7 @@ class DeepSeekClient(
                         currentCoroutineContext().ensureActive()
                         val mapped = ApiErrorMapper.fromThrowable(e)
                         val retry = attempts < MAX_ATTEMPTS &&
-                            mapped.message != "ssl error" &&
+                            mapped.error != ApiError.Tls &&
                             e !is InterruptedIOException
                         Log.w(
                             TAG,
@@ -269,7 +270,7 @@ class DeepSeekClient(
                     "durationMs=${elapsedMillis(startedNanos)}"
             )
             // Keep the existing user-facing network-error contract.
-            throw ApiException("network error")
+            throw ApiException(ApiError.Network)
         }
         return result
     }
@@ -291,7 +292,7 @@ class DeepSeekClient(
         streamTimeoutMillis: Long = DEFAULT_STREAM_TIMEOUT_MILLIS
     ): ModelReply {
         val key = settingsStore.settings.first().apiKey.trim()
-        if (key.isBlank()) throw ApiException("no api key")
+        if (key.isBlank()) throw ApiException(ApiError.NoApiKey)
 
         val request = ResponsesRequest(
             instructions = instructions,
@@ -547,7 +548,7 @@ class DeepSeekClient(
 
         val text = ResponseTextExtractor.extract(response)
             ?.takeIf { it.isNotBlank() }
-            ?: throw ApiException("empty response")
+            ?: throw ApiException(ApiError.EmptyResponse)
         return ModelReply(text, response.usage)
     }
 
@@ -572,12 +573,12 @@ class DeepSeekClient(
         private fun elapsedMillis(startedNanos: Long): Long =
             LatencyMetrics.durationMillis(startedNanos, LatencyMetrics.nowNanos())
 
-        private fun failureType(error: ApiException): String = when (error.message) {
-            "invalid api key" -> "authentication"
-            "ssl error" -> "tls"
-            "network error" -> "network"
-            "empty response" -> "empty_response"
-            "rate limited" -> "rate_limited"
+        private fun failureType(error: ApiException): String = when (error.error) {
+            ApiError.InvalidApiKey -> "authentication"
+            ApiError.Tls -> "tls"
+            ApiError.Network -> "network"
+            ApiError.EmptyResponse -> "empty_response"
+            ApiError.RateLimited -> "rate_limited"
             else -> "api"
         }
     }

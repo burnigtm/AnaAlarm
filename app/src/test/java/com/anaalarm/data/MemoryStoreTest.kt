@@ -3,6 +3,8 @@ package com.anaalarm.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -35,6 +37,73 @@ class MemoryStoreTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun `simultaneous habit and home unlocks share a chapter and only one choice wins`() = runTest {
+        val dao = memory.mornings
+        val date = "2026-05-01"
+        val results = List(6) { async { dao.unlock(date) } }.awaitAll()
+        assertEquals(listOf(AdventureDay(date, 0, 0)), results.distinct())
+        val updates = listOf(0, 1).map { async { dao.choose(date, it) } }.awaitAll()
+        assertEquals(1, updates.sum())
+        val winner = updates.indexOf(1)
+        assertEquals(winner, dao.latest()?.choice)
+        assertEquals(AdventureDay("2026-05-02", 1, winner), dao.unlock("2026-05-02"))
+    }
+
+    @Test
+    fun `conflicting and absent ratings never endorse a greeting change`() {
+        val row = WakeOutcome(1, 2, true, 2, null, "finished")
+        val positive = row.copy(helpful = true)
+        val negative = row.copy(helpful = false)
+        assertNull(MorningStrategy.recommendation(listOf(row, row)))
+        assertNull(MorningStrategy.recommendation(listOf(positive, row)))
+        assertNull(MorningStrategy.recommendation(listOf(positive, negative)))
+        assertNull(MorningStrategy.recommendation(listOf(negative, negative, positive)))
+        assertEquals(false, MorningStrategy.recommendation(listOf(negative, row, negative)))
+    }
+
+    @Test
+    fun `one adventure per day survives repeated taps skipped days and habit pruning`() = runTest {
+        val dao = memory.mornings
+        val first = dao.unlock("2026-05-01")
+        assertEquals(first, dao.unlock("2026-05-02"))
+        assertEquals(0, dao.choose(first.date, 4))
+        assertEquals(1, dao.choose(first.date, 1))
+        assertEquals(0, dao.choose(first.date, 0))
+        memory.pruneHabitEvents(LocalDate.of(2026, 12, 1))
+        assertEquals(1, dao.unlock(first.date).choice)
+        assertNull(dao.scenery(first.date))
+        assertEquals(1, dao.scenery("2026-05-02")?.choice)
+        val next = dao.unlock("2026-12-01")
+        assertEquals(1, next.chapter)
+        assertEquals(1, next.previousChoice)
+        assertEquals(next, dao.unlock("2026-04-01"))
+    }
+
+    @Test
+    fun `only the opted in alarm adapts and reset forgets outcomes`() = runTest {
+        val dao = memory.mornings
+        val auto = memory.upsertAlarm(0, 6, 30, 1, 5, true, sunriseMinutes = 15, learningMode = 2)
+        val ask = memory.upsertAlarm(0, 9, 0, 2, 10, true, learningMode = 1)
+        val off = memory.upsertAlarm(0, 12, 0, 0, 10, true)
+        listOf(auto, ask, off).forEach { id ->
+            repeat(2) { i ->
+                val row = WakeOutcome(id * 10 + i, id, false, 0, 600, "responded")
+                dao.record(row)
+                dao.rate(row, false)
+                dao.rate(row, true)
+            }
+        }
+        assertTrue(memory.getAlarm(auto)!!.briefGreeting)
+        assertEquals(15, memory.getAlarm(auto)!!.sunriseMinutes)
+        assertEquals(false, memory.getAlarm(ask)!!.briefGreeting)
+        assertEquals(true, MorningStrategy.recommendation(dao.ratings(ask)))
+        assertEquals(0, dao.ratings(off).size)
+        dao.reset(auto)
+        assertEquals(0, dao.ratings(auto).size)
+        assertEquals(2, dao.ratings(ask).size)
     }
 
     @Test
@@ -80,6 +149,37 @@ class MemoryStoreTest {
                 ChatMessage("assistant", "how are you")
             ),
             history
+        )
+    }
+
+    @Test
+    fun `prompt history pins the opening exchange and windows the newest rows`() = runTest {
+        val sessionId = 43L
+        memory.addMessage(sessionId, "user", "greeting prompt")
+        memory.addMessage(sessionId, "assistant", "good morning")
+        (1..12).forEach { turn ->
+            memory.addMessage(sessionId, "user", "u$turn")
+            memory.addMessage(sessionId, "assistant", "a$turn")
+        }
+
+        val history = memory.getPromptHistory(sessionId, limit = 6, pinned = 2)
+
+        assertEquals(
+            listOf("greeting prompt", "good morning", "u11", "a11", "u12", "a12"),
+            history.map { it.content }
+        )
+    }
+
+    @Test
+    fun `short prompt history is returned whole without duplicating pinned rows`() = runTest {
+        val sessionId = 44L
+        memory.addMessage(sessionId, "user", "greeting prompt")
+        memory.addMessage(sessionId, "assistant", "good morning")
+        memory.addMessage(sessionId, "user", "hello")
+
+        assertEquals(
+            listOf("greeting prompt", "good morning", "hello"),
+            memory.getPromptHistory(sessionId, limit = 6, pinned = 2).map { it.content }
         )
     }
 

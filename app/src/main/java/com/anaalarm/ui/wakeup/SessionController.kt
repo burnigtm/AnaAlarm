@@ -7,10 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anaalarm.AnaAlarmApp
 import com.anaalarm.R
-import com.anaalarm.ai.ApiException
 import com.anaalarm.ai.stream.StreamingTurnCoordinator
 import com.anaalarm.alarm.DismissalChallenges
-import com.anaalarm.ui.avatar.Avatars
+import com.anaalarm.model.Avatars
 import com.anaalarm.voice.SpeechListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -94,6 +93,12 @@ class SessionController(
     /** True once TTS produced audible output this session; gates the offline farewell. */
     private var everSpoken = false
     private val sessionStart = timing.nowMillis()
+    private val startedAt = System.currentTimeMillis()
+    private var firstResponseMs: Long? = null
+    private var learningAlarm: com.anaalarm.data.AlarmEntity? = null
+    private var snoozes = 0
+    var landscape by mutableStateOf<Boolean?>(null)
+        private set
     private var started = false
     private var ended = false
     private var ending = false
@@ -138,23 +143,42 @@ class SessionController(
         private set
     var microphoneReady by mutableStateOf(false)
         private set
-    var routineActive by mutableStateOf(false)
-        private set
-    var routineHabit by mutableStateOf<String?>(null)
-        private set
-    var routineProgress by mutableStateOf("")
-        private set
-    var routineFinished by mutableStateOf(false)
-        private set
+    val routineActive: Boolean get() = routineFlow.active
+    val routineHabit: String? get() = routineFlow.habit
+    val routineProgress: String get() = routineFlow.progress
+    val routineFinished: Boolean get() = routineFlow.finished
     var challengeSolved by mutableStateOf(false)
         private set
     var challengeWrong by mutableStateOf(false)
         private set
-    private var routine: MorningRoutine? = null
-    private var routineJob: Job? = null
     private var reactionJob: Job? = null
     private var challengeJob: Job? = null
     private var challengeIdleJob: Job? = null
+    private val routineFlow = SessionRoutineFlow(app, scope, timing, object : SessionRoutineFlow.Host {
+        override fun isClosing() = this@SessionController.isClosing()
+        override fun hasActiveChallenge() = activeChallenge != null
+        override var status: SessionStatus
+            get() = this@SessionController.status
+            set(value) { this@SessionController.status = value }
+        override var errorText: String?
+            get() = this@SessionController.errorText
+            set(value) { this@SessionController.errorText = value }
+        override var aiText: String
+            get() = this@SessionController.aiText
+            set(value) { this@SessionController.aiText = value }
+        override var lastUserText: String
+            get() = this@SessionController.lastUserText
+            set(value) { this@SessionController.lastUserText = value }
+        override var textInputActive: Boolean
+            get() = this@SessionController.textInputActive
+            set(value) { this@SessionController.textInputActive = value }
+        override fun localized(id: Int, vararg args: Any) = localizedString(id, *args)
+        override fun speak(text: String) = this@SessionController.speak(text)
+        override fun activateSilentTtsFallback() = this@SessionController.activateSilentTtsFallback()
+        override fun cancelListenCycle(stopRecognizer: Boolean) =
+            this@SessionController.cancelListenCycle(stopRecognizer)
+        override fun react(mood: com.anaalarm.ui.avatar.AvatarMood) = this@SessionController.react(mood)
+    })
     private val speechReadyCallback: () -> Unit = { if (!isClosing()) microphoneReady = true }
     private val speechActivityCallback: (Boolean) -> Unit = { active ->
         if (!isClosing()) { speechActive = active; if (active) react(com.anaalarm.ui.avatar.AvatarMood.ACKNOWLEDGING) }
@@ -297,6 +321,13 @@ class SessionController(
                 override fun nextTtsGeneration() = ++ttsGeneration
                 override fun currentTtsGeneration() = ttsGeneration
                 override fun stopAlarmFallback() = this@SessionController.stopAlarmFallback()
+                override fun recordWake() {
+                    val alarm = learningAlarm ?: return
+                    if (conversationFailed || disposed || !everSpoken && aiText.isBlank()) return
+                    val row = com.anaalarm.data.WakeOutcome(startedAt, alarm.id, alarm.briefGreeting,
+                        snoozes, firstResponseMs, if (firstResponseMs == null) "finished" else "responded")
+                    app.applicationScope.launch { runCatching { app.memoryStore.mornings.record(row) } }
+                }
                 override fun onFinishedOnce() {
                     if (finishedCallbackSent.compareAndSet(false, true)) onFinished()
                 }
@@ -307,13 +338,6 @@ class SessionController(
 
     companion object {
         private const val TAG = "AnaSession"
-
-        /**
-         * The configured session length is a soft target checked between turns; this grace window
-         * is the hard wall-clock cap. At the deadline the session wraps up even if a THINKING
-         * turn or a chatty exchange would otherwise keep it alive indefinitely.
-         */
-        private const val HARD_DEADLINE_GRACE_MS = 90_000L
     }
 
     fun start() {
@@ -331,6 +355,13 @@ class SessionController(
                     requestStop()
                     return@launch
                 }
+                if (alarm != null && alarmId > 0 && alarm.sunriseMinutes > 0) {
+                    landscape = false
+                    scope.launch {
+                        runCatching { app.memoryStore.mornings.scenery(timing.today().toString()) }
+                            .onSuccess { landscape = it?.choice == 1 }
+                    }
+                }
                 val settings = app.settingsStore.settings.first()
                 languageTag = if (settings.language == "pt") "pt-BR" else "en-US"
                 sessionMs = settings.sessionMinutes * 60_000L
@@ -340,15 +371,18 @@ class SessionController(
                 scheduleHardDeadline()
 
                 if (settings.sessionMode == com.anaalarm.data.SessionModes.ROUTINE) {
-                    routineActive = true
-                    val done = app.memoryStore.habitsForDate(timing.today()).filter { it.done }.map { it.name }.toSet()
-                    routine = MorningRoutine(settings.habits, done)
+                    routineFlow.begin(settings.habits)
                     val ready = prepareTts(settings)
                     prepareSpeechRecognizer()
-                    if (!ended) showRoutinePrompt(ready)
+                    if (!ended) routineFlow.showPrompt(ready)
                     return@launch
                 }
 
+                if (alarm != null && alarmId > 0 && alarm.learningMode != 0) {
+                    learningAlarm = alarm
+                    snoozes = app.alarmScheduler.directBootSnapshot(alarmId)?.snoozeCount ?: 0
+                    conversationEngine.briefGreeting = alarm.briefGreeting
+                }
                 // TTS binding and the first network request are independent cold-start costs.
                 // Starting both now removes up to an entire TTS initialization from greeting
                 // latency while the local alarm remains the audible fallback.
@@ -564,11 +598,12 @@ class SessionController(
     private fun startListeningAttempt() = listen.startListeningAttempt()
 
     private fun onUserSpeech(text: String) {
+        if (firstResponseMs == null && text.isNotBlank()) firstResponseMs = (timing.nowMillis() - sessionStart).coerceAtLeast(0)
         if (isClosing() || challengeSolved) return
         if (activeChallenge == null && status != SessionStatus.LISTENING) return
         partialUserText = ""
         microphoneLevel = 0f; speechActive = false; microphoneReady = false
-        val command = com.anaalarm.voice.VoiceCommands.parse(text, routineActive && routineHabit != null && activeChallenge == null, activeChallenge != null)
+        val command = com.anaalarm.voice.VoiceCommands.parse(text, routineFlow.awaitingHabitAnswer && activeChallenge == null, activeChallenge != null)
         if (command != null) {
             when (command) {
                 com.anaalarm.voice.VoiceCommand.STOP -> { cancelListenCycle(true); requestStop() }
@@ -592,77 +627,20 @@ class SessionController(
             return
         }
         if (routineActive) {
-            if (routineHabit != null) {
-                cancelListenCycle(true); speak(routineString(R.string.routine_answer_hint))
-            } else saveRoutinePriority(text)
+            routineFlow.onSpeech(text)
             return
         }
         react(com.anaalarm.ui.avatar.AvatarMood.ACKNOWLEDGING)
         turns.onUserSpeech(text)
     }
 
-    private fun routineString(id: Int, vararg args: Any): String {
+    private fun localizedString(id: Int, vararg args: Any): String {
         val config = android.content.res.Configuration(app.resources.configuration)
         config.setLocale(java.util.Locale.forLanguageTag(languageTag))
         return app.createConfigurationContext(config).getString(id, *args)
     }
 
-    private fun showRoutinePrompt(ttsReady: Boolean = app.speechOutput.isReady) {
-        val current = routine ?: return
-        errorText = null
-        routineHabit = current.habit
-        routineFinished = current.finished
-        routineProgress = routineString(R.string.routine_progress, current.index, current.total)
-        val prompt = when {
-            current.finished -> routineString(R.string.routine_finished)
-            current.habit != null -> routineString(R.string.routine_habit_prompt, current.habit.orEmpty())
-            else -> routineString(R.string.routine_priority_prompt)
-        }
-        if (ttsReady) speak(prompt) else { aiText = prompt; activateSilentTtsFallback() }
-    }
-
-    fun advanceRoutine(completed: Boolean) {
-        val current = routine ?: return
-        val habit = current.habit ?: return
-        if (isClosing() || activeChallenge != null || status != SessionStatus.LISTENING || routineJob?.isActive == true) return
-        cancelListenCycle(true)
-        status = SessionStatus.THINKING
-        routineJob = scope.launch {
-            try {
-                if (completed) app.memoryStore.setHabitDone(habit, timing.today(), true)
-                if (isClosing() || activeChallenge != null) return@launch
-                current.advance()
-                react(if (completed) com.anaalarm.ui.avatar.AvatarMood.HAPPY else com.anaalarm.ui.avatar.AvatarMood.ACKNOWLEDGING)
-                showRoutinePrompt()
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { routineStorageFailed() }
-        }
-    }
-
-    private fun saveRoutinePriority(text: String) {
-        if (text.isBlank() || routineJob?.isActive == true) return
-        cancelListenCycle(true)
-        status = SessionStatus.THINKING
-        lastUserText = text.trim()
-        routineJob = scope.launch {
-            try {
-                app.memoryStore.savePriority(text, timing.today())
-                if (isClosing() || activeChallenge != null) return@launch
-                routine?.finish()
-                react(com.anaalarm.ui.avatar.AvatarMood.HAPPY)
-                showRoutinePrompt()
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { routineStorageFailed() }
-        }
-    }
-
-    private fun routineStorageFailed() {
-        if (isClosing() || activeChallenge != null) return
-        errorText = app.getString(R.string.routine_save_failed)
-        status = SessionStatus.LISTENING
-        textInputActive = true
-        react(com.anaalarm.ui.avatar.AvatarMood.REASSURING)
-    }
+    fun advanceRoutine(completed: Boolean) = routineFlow.advance(completed)
 
     /**
      * Streaming turn: phrases are spoken while the model is still generating. The microphone
@@ -732,7 +710,7 @@ class SessionController(
     }
 
     private fun pauseForChallenge() {
-        routineJob?.cancel(); routineJob = null
+        routineFlow.cancel()
         ++turnGeneration
         ++ttsGeneration
         startupJob?.cancel()
@@ -789,7 +767,7 @@ class SessionController(
         if (challenge.showingCode || challengeSolved || ended) return
         stopChallengeVoice()
         val prompt = if (challenge.type == DismissalChallenges.Type.MATH) challenge.mathQuestion?.prompt.orEmpty()
-            else routineString(R.string.challenge_memory_prompt)
+            else localizedString(R.string.challenge_memory_prompt)
         val generation = ++ttsGeneration
         app.speechOutput.speak(prompt,
             onStart = { if (generation == ttsGeneration && !disposed && !ended) { everSpoken = true; stopAlarmFallback() } },
@@ -857,16 +835,11 @@ class SessionController(
         activeCoordinator?.dispose(); activeCoordinator = null
         turnInFlight = false
         conversationFailed = true
-        retryAvailable = !(e is ApiException && e.message in setOf("no api key", "invalid api key"))
+        val failure = SessionFailure.of(e)
+        retryAvailable = failure.retryable
         cancelListenCycle(stopRecognizer = true)
         deadlineJob?.cancel()
-        errorText = when {
-            e is ApiException && e.message == "no api key" -> app.getString(R.string.no_api_key)
-            e is ApiException && e.message == "invalid api key" -> app.getString(R.string.invalid_api_key)
-            e is ApiException && e.message == "ssl error" -> app.getString(R.string.ssl_error)
-            e is ApiException && e.message == "network error" -> app.getString(R.string.network_error)
-            else -> app.getString(R.string.ai_error)
-        }
+        errorText = app.getString(failure.messageRes)
         if (app.speechOutput.isReady && everSpoken) {
             // The conversation already produced audible speech, so a localized spoken wrap-up
             // fits naturally. Its audible start silences the alarm (invariant 5); completion
@@ -932,7 +905,7 @@ class SessionController(
     }
 
     private fun cancelNetworkJobs() {
-        routineJob?.cancel(); routineJob = null
+        routineFlow.cancel()
         reactionJob?.cancel(); reactionJob = null
         buddyReaction = null
         challengeJob?.cancel(); challengeJob = null
