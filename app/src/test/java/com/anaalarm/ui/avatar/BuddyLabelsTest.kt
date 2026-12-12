@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
+import com.anaalarm.model.Avatars
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith

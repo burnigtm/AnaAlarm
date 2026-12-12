@@ -75,8 +75,10 @@ class HomeViewModel(
     val habitNames: StateFlow<List<String>> = _habitNames.asStateFlow()
 
     /** Species id of the user's wake-up buddy, shown beside the recap. */
-    private val _buddy = MutableStateFlow(com.anaalarm.ui.avatar.Avatars.DEFAULT)
+    private val _buddy = MutableStateFlow(com.anaalarm.model.Avatars.DEFAULT)
     val buddy: StateFlow<String> = _buddy.asStateFlow()
+
+    private var recapJob: kotlinx.coroutines.Job? = null
 
     init {
         // Settings outlive this screen: the Activity-scoped ViewModel stays alive while the
@@ -86,19 +88,22 @@ class HomeViewModel(
                 applyBuddyAndHabits(stored)
             }
         }
-        refreshRecap()
-        viewModelScope.launch { memory.dailyLogs.collect { refreshRecap() } }
-        viewModelScope.launch { memory.priorities.collect { refreshRecap() } }
+        // Wait for both Room snapshots before loading the recap. Subsequent changes
+        // cancel an older refresh so stale reads cannot overwrite the newest result.
+        viewModelScope.launch {
+            memory.dailyLogs.combine(memory.priorities) { _, _ -> Unit }.collect { refreshRecap() }
+        }
     }
 
     private fun applyBuddyAndHabits(stored: com.anaalarm.data.AppSettings) {
         _habitNames.value = stored.habits
-        _buddy.value = com.anaalarm.ui.avatar.Avatars.from(stored.avatar)
+        _buddy.value = com.anaalarm.model.Avatars.from(stored.avatar)
     }
 
     /** Reloads the recap card's inputs; cheap local queries, no network involved. */
     fun refreshRecap() {
-        viewModelScope.launch {
+        recapJob?.cancel()
+        recapJob = viewModelScope.launch {
             val today = today()
             recapDate = today
             _priority.value = memory.priority(today)?.content
@@ -126,7 +131,11 @@ class HomeViewModel(
     fun toggleHabit(name: String) {
         viewModelScope.launch {
             val nowDone = name !in _habitsDone.value
-            runCatching { memory.setHabitDone(name, LocalDate.now(), nowDone) }
+            runCatching {
+                val day = today()
+                memory.setHabitDone(name, day, nowDone)
+                if (nowDone) memory.mornings.unlock(day.toString())
+            }
             refreshRecap()
         }
     }
@@ -136,11 +145,16 @@ class HomeViewModel(
             // Mirror commits and Room writes can throw; an uncaught failure here would crash
             // the app from viewModelScope instead of telling the user.
             try {
-                scheduler.cancel(alarm)
-                memory.deleteAlarm(alarm.id)
+                com.anaalarm.alarm.mutateAlarm {
+                    // If the database rejects deletion the current registration is still valid.
+                    memory.deleteAlarm(alarm.id)
+                    scheduler.cancel(alarm)
+                    memory.mornings.reset(alarm.id)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                scheduler.rescheduleAll()
                 _notices.emit(HomeNotice.AlarmUpdateFailed)
             }
         }
@@ -149,10 +163,11 @@ class HomeViewModel(
     fun toggleAlarm(alarm: AlarmEntity) {
         viewModelScope.launch {
             try {
-                applyToggle(alarm)
+                com.anaalarm.alarm.mutateAlarm { applyToggle(alarm) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                scheduler.rescheduleAll()
                 _notices.emit(HomeNotice.AlarmUpdateFailed)
             }
         }

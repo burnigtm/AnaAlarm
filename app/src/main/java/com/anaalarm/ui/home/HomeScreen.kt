@@ -337,6 +337,9 @@ fun HomeScreen(
                     )
                 }
             }
+            item(key = "adventure") {
+                com.anaalarm.ui.morning.MorningCards(app, alarms, buddy)
+            }
         }
     }
 

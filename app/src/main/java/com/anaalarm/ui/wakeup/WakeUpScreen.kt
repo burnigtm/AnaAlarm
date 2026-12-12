@@ -163,20 +163,25 @@ fun WakeUpScreen(controller: SessionController) {
             // mouth flaps while Ana speaks, perked ears while listening, a thinking pose with
             // question bubble during model turns, and a celebration jump when the session ends.
             val challengeOpen = controller.activeChallenge != null
-            AnimalAvatar(
-                species = controller.buddy,
-                mood = controller.buddyReaction ?: avatarMood(controller),
-                contentDescription = if (challengeOpen) {
-                    null
-                } else {
-                    com.anaalarm.ui.avatar.buddyContentDescription(context, controller.buddy)
-                },
-                modifier = Modifier
-                    .clickable(onClickLabel = context.getString(R.string.buddy_greet)) { controller.reactToTap() }
-                    .size(112.dp)
-                    .testTag(WAKE_BUDDY_TEST_TAG)
-                    .semantics { stateDescription = com.anaalarm.ui.avatar.reactionDescription(context, controller.buddyReaction ?: avatarMood(controller)) }
-            )
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                controller.landscape?.let { ridge ->
+                    com.anaalarm.ui.morning.DawnLandscape(1f, ridge, Modifier.fillMaxWidth().height(112.dp))
+                }
+                AnimalAvatar(
+                    species = controller.buddy,
+                    mood = controller.buddyReaction ?: avatarMood(controller),
+                    contentDescription = if (challengeOpen) {
+                        null
+                    } else {
+                        com.anaalarm.ui.avatar.buddyContentDescription(context, controller.buddy)
+                    },
+                    modifier = Modifier
+                        .clickable(onClickLabel = context.getString(R.string.buddy_greet)) { controller.reactToTap() }
+                        .size(112.dp)
+                        .testTag(WAKE_BUDDY_TEST_TAG)
+                        .semantics { stateDescription = com.anaalarm.ui.avatar.reactionDescription(context, controller.buddyReaction ?: avatarMood(controller)) }
+                )
+            }
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (controller.routineActive) {

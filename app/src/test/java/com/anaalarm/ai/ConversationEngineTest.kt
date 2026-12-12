@@ -84,7 +84,7 @@ class ConversationEngineTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
 
-        coEvery { memory.getSessionHistory(1001L, 20) } returns listOf(
+        coEvery { memory.getPromptHistory(1001L) } returns listOf(
             ChatMessage("user", "Please begin the wake-up greeting now."),
             ChatMessage("assistant", "Hi!")
         )
@@ -136,7 +136,7 @@ class ConversationEngineTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
 
-        coEvery { memory.getSessionHistory(1001L, 20) } returns listOf(
+        coEvery { memory.getPromptHistory(1001L) } returns listOf(
             ChatMessage("user", "Please begin the wake-up greeting now."),
             ChatMessage("assistant", "Hi!"),
             ChatMessage("user", "I will call mom today")
@@ -164,7 +164,7 @@ class ConversationEngineTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
 
-        coEvery { memory.getSessionHistory(1001L, 20) } returns listOf(
+        coEvery { memory.getPromptHistory(1001L) } returns listOf(
             ChatMessage("user", "Please begin the wake-up greeting now."),
             ChatMessage("assistant", "Hi!")
         )
@@ -201,7 +201,7 @@ class ConversationEngineTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
 
-        coEvery { memory.getSessionHistory(1001L, 20) } returns emptyList()
+        coEvery { memory.getPromptHistory(1001L) } returns emptyList()
         coEvery {
             client.streamRespond(any(), any(), any(), any())
         } throws StreamIncompleteException("max_output_tokens")
@@ -225,7 +225,7 @@ class ConversationEngineTest {
         engine.startSession(now)
 
         // History already ends with the user turn persisted by the failed streaming attempt.
-        coEvery { memory.getSessionHistory(1001L, 20) } returns listOf(
+        coEvery { memory.getPromptHistory(1001L) } returns listOf(
             ChatMessage("user", "hello")
         )
         val inputSlot = slot<List<ChatMessageItem>>()
@@ -246,7 +246,7 @@ class ConversationEngineTest {
     fun `fallback flag without a persisted user turn fails fast`() = runTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
-        coEvery { memory.getSessionHistory(1001L, 20) } returns emptyList()
+        coEvery { memory.getPromptHistory(1001L) } returns emptyList()
 
         try {
             engine.respond("hello", insertUserMessage = false)
@@ -261,7 +261,7 @@ class ConversationEngineTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
 
-        coEvery { memory.getSessionHistory(1001L, 20) } returns emptyList()
+        coEvery { memory.getPromptHistory(1001L) } returns emptyList()
         val inputSlot = slot<List<ChatMessageItem>>()
         coEvery { client.respond(any(), capture(inputSlot)) } returns ModelReply(
             "Nice!",
@@ -291,7 +291,7 @@ class ConversationEngineTest {
     fun `turns without a provider usage report store nothing`() = runTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
-        coEvery { memory.getSessionHistory(1001L, 20) } returns emptyList()
+        coEvery { memory.getPromptHistory(1001L) } returns emptyList()
 
         engine.respond("hello")
 
@@ -306,7 +306,7 @@ class ConversationEngineTest {
         engine.startSession(now)
 
         // One real conversational turn so the session has a nonzero turn count.
-        coEvery { memory.getSessionHistory(1001L, 20) } returns listOf(
+        coEvery { memory.getPromptHistory(1001L) } returns listOf(
             ChatMessage("user", "Please begin the wake-up greeting now."),
             ChatMessage("assistant", "Hi!")
         )
@@ -332,7 +332,7 @@ class ConversationEngineTest {
 
     @Test
     fun `failed greeting sessions write no statistics record`() = runTest {
-        coEvery { client.respond(any(), any()) } throws ApiException("network error")
+        coEvery { client.respond(any(), any()) } throws ApiException(com.anaalarm.ai.ApiError.Network)
         coEvery { memory.getSessionHistory(1001L, 40) } returns emptyList()
 
         try {
@@ -363,7 +363,7 @@ class ConversationEngineTest {
 
     @Test
     fun `failed greeting finalization never writes an empty daily log`() = runTest {
-        coEvery { client.respond(any(), any()) } throws ApiException("network error")
+        coEvery { client.respond(any(), any()) } throws ApiException(com.anaalarm.ai.ApiError.Network)
         coEvery { memory.getSessionHistory(1001L, 40) } returns emptyList()
 
         try {
@@ -410,13 +410,86 @@ class ConversationEngineTest {
     fun `retry resends failed turn without duplicating persisted user message`() = runTest {
         coEvery { client.respond(any(), any()) } returns reply("Hi!")
         engine.startSession(now)
-        coEvery { memory.getSessionHistory(1001L, 20) } returns emptyList()
-        coEvery { client.respond(any(), any()) } throws ApiException("network error")
+        coEvery { memory.getPromptHistory(1001L) } returns emptyList()
+        coEvery { client.respond(any(), any()) } throws ApiException(com.anaalarm.ai.ApiError.Network)
         try { engine.respond("I will call mom") } catch (_: ApiException) { }
-        coEvery { memory.getSessionHistory(1001L, 20) } returns listOf(ChatMessage("user", "I will call mom"))
+        coEvery { memory.getPromptHistory(1001L) } returns listOf(ChatMessage("user", "I will call mom"))
         coEvery { client.respond(any(), any()) } returns reply("Sounds good")
         assertEquals("Sounds good", engine.respond("I will call mom"))
         coVerify(exactly = 1) { memory.addMessage(1001L, "user", "I will call mom") }
+    }
+
+    @Test
+    fun `memories are loaded once per session and reloaded only after they change`() = runTest {
+        var revision = 0L
+        every { memory.promptMemoryRevision } answers { revision }
+        coEvery { memory.promptMemories() } returns listOf(
+            com.anaalarm.data.CompanionMemoryEntity(content = "likes tea", normalized = "likes tea", kind = "fact")
+        )
+        val sentInstructions = mutableListOf<String>()
+        coEvery { client.respond(capture(sentInstructions), any()) } returns reply("ok")
+
+        engine.startSession(now)
+        engine.respond("one")
+        engine.respond("two")
+        coVerify(exactly = 1) { memory.promptMemories() }
+
+        revision = 1L
+        engine.respond("three")
+        coVerify(exactly = 2) { memory.promptMemories() }
+        assertEquals(4, sentInstructions.size)
+        assertTrue(sentInstructions.all { it.contains("fact: likes tea") })
+    }
+
+    @Test
+    fun `a new session reloads memories even without an edit`() = runTest {
+        every { memory.promptMemoryRevision } returns 0L
+        coEvery { client.respond(any(), any()) } returns reply("ok")
+
+        engine.startSession(now)
+        engine.endSession()
+        engine.startSession(now)
+
+        coVerify(exactly = 2) { memory.promptMemories() }
+    }
+
+    @Test
+    fun `turning memory off mid session stops sending memories at once`() = runTest {
+        val settings = kotlinx.coroutines.flow.MutableStateFlow(
+            AppSettings(apiKey = "key", name = "Alex", language = "en", sessionMinutes = 10, memoryEnabled = true)
+        )
+        every { settingsStore.settings } returns settings
+        every { memory.promptMemoryRevision } returns 0L
+        coEvery { memory.promptMemories() } returns listOf(
+            com.anaalarm.data.CompanionMemoryEntity(content = "likes tea", normalized = "likes tea", kind = "fact")
+        )
+        val sentInstructions = mutableListOf<String>()
+        coEvery { client.respond(capture(sentInstructions), any()) } returns reply("ok")
+
+        engine.startSession(now)
+        settings.value = settings.value.copy(memoryEnabled = false)
+        engine.respond("one")
+
+        assertTrue(sentInstructions.first().contains("likes tea"))
+        assertFalse(sentInstructions.last().contains("likes tea"))
+        assertFalse(sentInstructions.last().contains("called mom"))
+    }
+
+    @Test
+    fun `stream and farewell drop previous recap after opting out`() = runTest {
+        val prefs = kotlinx.coroutines.flow.MutableStateFlow(AppSettings(memoryEnabled = true))
+        every { settingsStore.settings } returns prefs
+        val sent = mutableListOf<String>()
+        coEvery { client.respond(capture(sent), any()) } returns reply("hello")
+        coEvery { client.streamRespond(capture(sent), any(), any(), any()) } returns reply("hi")
+        coEvery { memory.getPromptHistory(any()) } returns emptyList()
+        engine.startSession(now)
+        prefs.value = prefs.value.copy(memoryEnabled = false)
+        engine.respondStreaming("hello") {}
+        engine.wrapUp()
+        assertEquals(3, sent.size)
+        assertTrue(sent.first().contains("called mom"))
+        assertTrue(sent.drop(1).none { "called mom" in it })
     }
 
     @Test
@@ -426,6 +499,7 @@ class ConversationEngineTest {
         engine.startSession(now)
         coEvery { memory.getSessionHistory(1001L, 40) } returns listOf(ChatMessage("user", "I like hiking"))
         engine.endSession()
+        coVerify(exactly = 0) { memory.yesterdaySummary() }
         coVerify(exactly = 0) { memory.promptMemories() }
         coVerify(exactly = 0) { client.reflect(any(), any()) }
         coVerify { memory.appendDailyLog("I like hiking") }

@@ -1,11 +1,14 @@
 package com.anaalarm
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.anaalarm.ai.ConversationEngine
 import com.anaalarm.ai.DeepSeekClient
+import com.anaalarm.alarm.AlarmReceiver
 import com.anaalarm.alarm.AlarmScheduler
 import com.anaalarm.alarm.Notifications
 import com.anaalarm.data.AnaDatabase
@@ -50,6 +53,8 @@ class AnaAlarmApp : Application() {
 
     @Volatile
     private var conversationEngineInstance: ConversationEngine? = null
+    /** Shared engine for tests and backend overrides; sessions build their own via [newConversationEngine]. */
+    @VisibleForTesting
     val conversationEngine: ConversationEngine
         get() = conversationEngineInstance ?: synchronized(this) {
             conversationEngineInstance ?: newConversationEngine().also {
@@ -88,10 +93,16 @@ class AnaAlarmApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Notifications.createChannel(this)
-        alarmScheduler = AlarmScheduler(this)
+        alarmScheduler = AlarmScheduler(this, alarmSource = { memoryStore }, scope = applicationScope)
         if (ensureCredentialStorage()) {
             // Reconcile Room, the direct-boot mirror, and AlarmManager on every normal process start.
-            alarmScheduler.rescheduleAll()
+            // Posted so that an alarm delivery which cold-started this process (already queued
+            // behind onCreate) is seen first and gets a head start to first audio.
+            Handler(Looper.getMainLooper()).post {
+                alarmScheduler.rescheduleAll(
+                    AlarmReceiver.startupReconcileDelayMs(AlarmReceiver.deliveredThisProcess)
+                )
+            }
             // Restore the in-app language after kill/relaunch (API 33+). No-ops when already effective.
             applicationScope.launch {
                 val language = runCatching { settingsStore.settings.first().language }.getOrNull()

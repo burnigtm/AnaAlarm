@@ -13,18 +13,18 @@ object ApiErrorMapper {
             is ApiException -> return error
             is HttpException -> {
                 val code = error.code()
-                if (code == 401 || code == 403) return ApiException("invalid api key")
-                if (code == 429) return ApiException("rate limited")
-                return ApiException("HTTP $code")
+                if (code == 401 || code == 403) return ApiException(ApiError.InvalidApiKey)
+                if (code == 429) return ApiException(ApiError.RateLimited)
+                return ApiException(ApiError.Http(code))
             }
             is SSLHandshakeException,
-            is SSLException -> return ApiException("ssl error")
+            is SSLException -> return ApiException(ApiError.Tls)
             is IOException -> {
-                if (isCertificateTrustFailure(error)) return ApiException("ssl error")
-                return ApiException("network error")
+                if (isCertificateTrustFailure(error)) return ApiException(ApiError.Tls)
+                return ApiException(ApiError.Network)
             }
             else -> {
-                if (isCertificateTrustFailure(error)) return ApiException("ssl error")
+                if (isCertificateTrustFailure(error)) return ApiException(ApiError.Tls)
                 return ApiException(error.message ?: "request failed")
             }
         }

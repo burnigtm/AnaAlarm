@@ -1,4 +1,4 @@
-package com.anaalarm.ui.wakeup
+package com.anaalarm.voice
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest

@@ -1,4 +1,4 @@
-package com.anaalarm.ui.wakeup
+package com.anaalarm.voice
 
 object SessionPhrases {
 

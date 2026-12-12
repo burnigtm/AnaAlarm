@@ -86,6 +86,24 @@ class DataExportTest {
     }
 
     @Test
+    fun `repeated habit imports do not unlock adventures or grant new permissions`() = runTest {
+        val date = java.time.LocalDate.now()
+        val id = memory.upsertAlarm(0, 7, 10, 1, 5, true)
+        settingsStore.setStoryDialogue(true)
+        memory.setHabitDone("stretch", date, true)
+        val backup = DataExport.serialize(DataExport.build(memory, settingsStore))
+        settingsStore.setStoryDialogue(false)
+        memory.setHabitDone("stretch", date, false)
+        repeat(2) {
+            DataExport.restore(requireNotNull(DataExport.deserialize(backup)), memory, settingsStore)
+        }
+        assertTrue(memory.habitsForDate(date).single().done)
+        assertNull(memory.mornings.latest())
+        assertEquals(false, settingsStore.settings.first().storyDialogue)
+        assertEquals(MorningStrategy.OFF, memory.getAlarm(id)?.learningMode)
+    }
+
+    @Test
     fun `restore merges logs habits sessions and settings`() = runTest {
         val day = java.time.LocalDate.of(2026, 8, 19)
         val payload = DataExport.Payload(
@@ -141,24 +159,24 @@ class DataExportTest {
 
     @Test
     fun `buddy selection round-trips through export and restore`() = runTest {
-        settingsStore.update(name = "Alex", avatar = com.anaalarm.ui.avatar.Avatars.DINO)
+        settingsStore.update(name = "Alex", avatar = com.anaalarm.model.Avatars.DINO)
 
         val original = DataExport.build(memory, settingsStore)
-        assertEquals(com.anaalarm.ui.avatar.Avatars.DINO, original.settings?.avatar)
+        assertEquals(com.anaalarm.model.Avatars.DINO, original.settings?.avatar)
 
         val restoredPayload = DataExport.deserialize(DataExport.serialize(original))
         assertEquals(original, restoredPayload)
 
-        settingsStore.update(avatar = com.anaalarm.ui.avatar.Avatars.ZEBRA)
+        settingsStore.update(avatar = com.anaalarm.model.Avatars.ZEBRA)
         DataExport.restore(restoredPayload!!, memory, settingsStore)
-        assertEquals(com.anaalarm.ui.avatar.Avatars.DINO, settingsStore.settings.first().avatar)
+        assertEquals(com.anaalarm.model.Avatars.DINO, settingsStore.settings.first().avatar)
     }
 
     @Test
     fun `exports from before the buddy feature keep the current buddy`() = runTest {
         // A legacy payload serializes no avatar field at all; restoring it must not clobber
         // the buddy the user already picked.
-        settingsStore.update(name = "Old", avatar = com.anaalarm.ui.avatar.Avatars.ZEBRA)
+        settingsStore.update(name = "Old", avatar = com.anaalarm.model.Avatars.ZEBRA)
         val legacySettings = DataExport.ExportedSettings(
             name = "Old",
             language = "en",
@@ -178,7 +196,7 @@ class DataExportTest {
 
         assertEquals("Old", settingsStore.settings.first().name)
         assertEquals(
-            com.anaalarm.ui.avatar.Avatars.ZEBRA,
+            com.anaalarm.model.Avatars.ZEBRA,
             settingsStore.settings.first().avatar
         )
     }

@@ -48,6 +48,43 @@ class TtsDeliveryTest {
     private fun focusListener(): AudioManager.OnAudioFocusChangeListener =
         focuses.last().javaClass.getDeclaredMethod("getOnAudioFocusChangeListener").invoke(focuses.last()) as AudioManager.OnAudioFocusChangeListener
     private fun ready() { init.onInit(TextToSpeech.SUCCESS); idle(); assertTrue(manager.isReady) }
+    @Test fun focusIsHeldAcrossBackToBackUtterancesAndReleasedOnceAfterTheGrace() {
+        ready()
+        manager.speak("first"); progress.onStart(ids.last()); progress.onDone(ids.last()); idle()
+        manager.speak("second"); progress.onStart(ids.last()); progress.onDone(ids.last()); idle()
+        assertEquals(1, focuses.size)
+        verify(exactly = 0) { audio.abandonAudioFocusRequest(any()) }
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TtsManager.FOCUS_RELEASE_GRACE_MS))
+        verify(exactly = 1) { audio.abandonAudioFocusRequest(focuses.single()) }
+    }
+    @Test fun streamedPhrasesShareOneFocusRequestEvenWithAGapBetweenThem() {
+        ready()
+        manager.speakQueued("one", turnId = 7, sequence = 0, flush = true, onStart = {}, completion = {}); idle()
+        progress.onStart(ids.last()); progress.onDone(ids.last()); idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TtsManager.FOCUS_RELEASE_GRACE_MS / 2))
+        manager.speakQueued("two", turnId = 7, sequence = 1, flush = false, onStart = {}, completion = {}); idle()
+        progress.onStart(ids.last()); progress.onDone(ids.last()); idle()
+        assertEquals(1, focuses.size)
+        verify(exactly = 0) { audio.abandonAudioFocusRequest(any()) }
+    }
+    @Test fun stopReleasesFocusImmediatelyAndTheNextUtteranceRequestsAgain() {
+        ready()
+        manager.speak("first"); progress.onStart(ids.last())
+        manager.stop(); idle()
+        verify(exactly = 1) { audio.abandonAudioFocusRequest(any()) }
+        manager.speak("again"); idle()
+        assertEquals(2, focuses.size)
+    }
+    @Test fun aDeniedFocusRequestIsRetriedByTheNextUtterance() {
+        every { audio.requestAudioFocus(any<android.media.AudioFocusRequest>()) } answers {
+            focuses += firstArg<android.media.AudioFocusRequest>(); AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        }
+        ready()
+        manager.speak("first"); progress.onStart(ids.last()); progress.onDone(ids.last()); idle()
+        manager.speak("second"); idle()
+        assertEquals(2, focuses.size)
+    }
     @Test fun queuedBeforeInitFlushesOnlyLatestAndCompletesSupersededRequest() {
         var first = 0; var second = 0
         manager.speak("first", completion = { first++ }); manager.speak("second", completion = { second++ })
@@ -173,10 +210,13 @@ class TtsDeliveryTest {
         every { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) } returns 10
         every { audio.getStreamVolume(AudioManager.STREAM_MUSIC) } answers { volume }
         every { audio.setStreamVolume(AudioManager.STREAM_MUSIC, any(), any()) } answers { volume = secondArg() }
+        val grace = Duration.ofMillis(TtsManager.FOCUS_RELEASE_GRACE_MS)
         manager.speak("hello"); assertEquals(7, volume)
-        progress.onDone(ids.last()); idle(); assertEquals(0, volume)
+        // The raise is released together with audio focus, after the inter-utterance grace.
+        progress.onDone(ids.last()); idle(); assertEquals(7, volume)
+        shadowOf(Looper.getMainLooper()).idleFor(grace); assertEquals(0, volume)
         manager.speak("hello"); volume = 4
-        progress.onDone(ids.last()); idle(); assertEquals(4, volume)
+        progress.onDone(ids.last()); shadowOf(Looper.getMainLooper()).idleFor(grace); assertEquals(4, volume)
     }
     @Test fun readinessReportsPendingTimeoutFailureReadyAndShutdownStates() = kotlinx.coroutines.test.runTest {
         val timeout = async { manager.awaitReady(100) }

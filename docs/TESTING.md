@@ -85,8 +85,8 @@ run—not this configuration alone—is the execution evidence.
 Before the aggregate device suite, CI runs the alarm scheduler, boot receiver, notification, and
 end-to-end firing classes as a required group. That group must report exactly 37 tests and exactly
 zero skips on API 26, API 31, and API 36. CI then clears both app packages, restores and verifies the
-required capabilities, and executes the complete 235-test aggregate suite from clean app data.
-That phase must also run exactly 235 tests with zero skips on the fixed Google APIs images.
+required capabilities, and executes the complete 239-test aggregate suite from clean app data.
+That phase must also run exactly 239 tests with zero skips on the fixed Google APIs images.
 Unexpected assumptions/ignores, a missing exact-alarm grant, a missing full-screen grant, or a
 zero/partial runner invocation therefore fails closed. The locked-boot cases cancel only their
 regular PendingIntent, preserving the device-protected mirror and exercising the real API-26+
@@ -185,7 +185,7 @@ release-gate failure rather than a green no-op.
 | `ui/LocalizationInstrumentedTest` | Every string resolves non-blank in `en` and `pt-BR`; every user-facing string is actually translated (with an explicit shared-by-design allowlist); format placeholders survive translation; key wording; error messages name the recovery action |
 | `ui/wakeup/WakeUpSessionInstrumentedTest` | Clock/Stop, Snooze only for real alarm ids, overlapping-alarm replacement, controller retention across recreation, no-key/backend failures, full fake-AI turns, stop/wrap-up persistence and prior-day context |
 | `ui/wakeup/WakeUpBuddyInstrumentedTest` | Buddy is visible through a cold-start failure, mirrors the stored species, falls back from a corrupt value, stays on screen when Snooze is exposed, and remains inside math/memory stop-challenges without covering Stop/Snooze |
-| `ui/wakeup/SessionPhrasesInstrumentedTest` | English and Portuguese stop phrases, ordinary conversation that must not end the session, case/padding insensitivity, and self-consistency of the configured list |
+| `voice/SessionPhrasesInstrumentedTest` | English and Portuguese stop phrases, ordinary conversation that must not end the session, case/padding insensitivity, and self-consistency of the configured list |
 
 ### Voice
 
@@ -214,7 +214,7 @@ release-gate failure rather than a green no-op.
 | `data/SettingsListsTest`, `data/SettingsStoreSanitizeTest` | List join/split and secret sanitising |
 | `data/AlarmEntityTest` | Derived `timeMinutes` |
 | `ui/home/HomeViewModelTest` | Toggle/delete side effects on the scheduler and store |
-| `ui/wakeup/SessionPhrasesTest` | Stop-phrase matching |
+| `voice/SessionPhrasesTest` | Stop-phrase matching |
 | `telemetry/LatencyMetricsTest`, `ai/DeepSeekClientTest` telemetry cases | Stable metric schema/sanitization, call-scoped capture, exactly-once alarm/TTS boundaries, and one model terminal event across success, retry, provider failure, deadline, and caller cancellation |
 | `voice/RecognitionGenerationTest`, `voice/TtsRequestGenerationTest`, `voice/UtteranceRegistryTest` | Stale/cancelled ASR and TTS request/callback rejection |
 
@@ -395,3 +395,20 @@ Run with `-Serial` and `-Coverage` to collect device measurements. Reports are u
 `app/build/reports/jacoco/{voiceCoverageReport,appCoverageReport}/`; `verifyVoiceCoverage`
 enforces 90% lines and 85% branches for the voice/session logic. Device results and failure
 screenshots are retained under `artifacts/device-api-<API>/<run>/`.
+
+
+## Morning experience regression checklist
+
+Run the standard suite on disposable emulators. The helper grants permissions, clears app data by default and disables animation. Use separate runs with ordinary permissions and animation settings for the checks below.
+
+1. Upgrade a version 9 installation containing a repeating alarm, a one-time alarm and a pending snooze. Check settings, reboot before unlock, and confirm that the local alarm still sounds. Check both occurrences of an autumn clock change.
+2. Try sunrise Off, 5, 10, 15 and 30 minutes. Include an alarm just after midnight and a second alarm while the first rings. Check silent lock-screen presentation, window brightness restoration, the widget time and the independent alarm after closing the preview. Deny notification and full-screen access separately. Confirm actual speaker output on hardware.
+3. Compare cold and warm delivery to accepted playback using `AnaLatency`. Record the device and build, failures, median and p95. Also measure end of speech to first spoken reply, slow frames, memory, and battery over equal idle periods with sunrise off and on. Verify that the two bundled sounds yield to speech.
+4. Compare Suggest and Automatic on separate alarms. Rate two greetings, verify the explanation, apply or undo, reset and turn off. Test no consent, conflicting ratings, missing feedback and an unavailable voice engine. Check that no learning history enters the model prompt.
+5. In airplane mode, play both routes in English and Brazilian Portuguese. Test a double tap, rotating during a choice, a different alarm, changing language, a skipped day and restoring a backup. Verify that a spoken Stop still requires the selected challenge. Test AI disabled, no key, timeout, late reply and invalid output with a fake client.
+
+### Compare alarm start timings
+
+Use the same disposable emulator and host workload for each build. Clear that emulator’s log buffer before each dedicated run with `adb -s <serial> logcat -c`. Run `scripts/run-instrumented-tests.ps1` with `-Serial <serial> -Filter com.anaalarm.alarm.AlarmFiringInstrumentedTest`. Save the evidence directories from six passes for 30 starts. Pass those directories as separate arguments to `python scripts/ci/alarm-timings.py`. Repeat with the second build.
+
+The tool checks for one playback event per test and rejects partial or duplicate results. It reports the median and nearest-rank p95 from receiver entry to accepted playback. It also splits Choreographer warnings before and after delivery and reports the available activity display times. The warnings include the test harness and screen setup. They cannot measure every dropped frame. Measure actual sound, display behavior and battery on a phone. See the [morning feature validation](MORNING_VALIDATION.md) for the first comparison.
