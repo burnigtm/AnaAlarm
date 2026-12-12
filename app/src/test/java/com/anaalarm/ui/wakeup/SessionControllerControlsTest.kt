@@ -48,6 +48,47 @@ class SessionControllerControlsTest {
         }
     }
 
+    @Test fun `late speech commands and challenge answers do not count as conversation responses`() = runTest {
+        val f = Fixture(backgroundScope, challenge = 1)
+        val callback = slot<(String) -> Unit>()
+        every { f.app.speechListener.onResult = capture(callback) } just Runs
+        coEvery { f.app.memoryStore.getAlarm(12) } returns AlarmEntity(
+            12, 7, 0, challengeType = 1, learningMode = 2)
+        f.controller.start()
+        runCurrent()
+        callback.captured("not listening yet")
+        f.controller.interrupt()
+        callback.captured("stop")
+        assertNotNull(f.controller.activeChallenge)
+        callback.captured("zero")
+        f.controller.stopNow()
+        callback.captured("too late")
+        runCurrent()
+        val mornings = f.app.memoryStore.mornings
+        coVerify(exactly = 1) {
+            mornings.record(match { it.responseMs == null && it.outcome == "finished" })
+        }
+        f.controller.dispose()
+    }
+
+    @Test fun `accepted conversational input records a response`() = runTest {
+        val f = Fixture(backgroundScope)
+        coEvery { f.app.memoryStore.getAlarm(12) } returns AlarmEntity(12, 7, 0, learningMode = 1)
+        coEvery { f.engine.respond("hello", any()) } returns "Hi"
+        f.controller.start()
+        runCurrent()
+        f.controller.interrupt()
+        assertTrue(f.controller.submitText("hello"))
+        runCurrent()
+        f.controller.stopNow()
+        runCurrent()
+        val mornings = f.app.memoryStore.mornings
+        coVerify(exactly = 1) {
+            mornings.record(match { it.responseMs != null && it.outcome == "responded" })
+        }
+        f.controller.dispose()
+    }
+
     @Test fun `interruption invalidates late speech completion and repeated taps`() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.start(); runCurrent()

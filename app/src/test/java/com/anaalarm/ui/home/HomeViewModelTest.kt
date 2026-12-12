@@ -79,6 +79,28 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun `backlogged snackbars do not block alarm writers`() = runTest {
+        val hold = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val collector = backgroundScope.launch { vm.notices.collect { hold.await() } }
+        runCurrent()
+        val alarm = AlarmEntity(8, 6, 30, enabled = false)
+        coEvery { memory.getAlarm(8) } returns alarm.copy(enabled = true)
+        every { scheduler.schedule(any()) } returns AlarmScheduleResult.Failed(
+            AlarmScheduleResult.Failed.Reason.EXACT_ALARM_PERMISSION_REQUIRED)
+        // One notice is being displayed, one is buffered, and the third suspends.
+        repeat(3) { vm.toggleAlarm(alarm); runCurrent() }
+        var acquired = false
+        launch { com.anaalarm.alarm.mutateAlarm { acquired = true } }
+        runCurrent()
+        val acquiredBeforeDismissal = acquired
+        hold.complete(Unit)
+        runCurrent()
+        collector.cancel()
+        assertEquals(true, acquiredBeforeDismissal)
+        verify(exactly = 3) { scheduler.cancel(any()) }
+    }
+
+    @Test
     fun `failed database deletion leaves alarm registered`() = runTest {
         coEvery { memory.deleteAlarm(3L) } throws IllegalStateException("write failed")
         vm.deleteAlarm(AlarmEntity(id = 3, hour = 7, minute = 0))

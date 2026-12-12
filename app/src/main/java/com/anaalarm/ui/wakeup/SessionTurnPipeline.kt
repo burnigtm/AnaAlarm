@@ -31,6 +31,7 @@ internal class SessionTurnPipeline(
         var turnInFlight: Boolean
         var everSpoken: Boolean
         var activeCoordinator: StreamingTurnCoordinator?
+        fun onTurnAccepted()
         fun nextTurnGeneration(): Long
         fun currentTurnGeneration(): Long
         fun requestStop()
@@ -58,6 +59,7 @@ internal class SessionTurnPipeline(
             return
         }
         if (host.turnInFlight) return
+        host.onTurnAccepted()
         host.turnInFlight = true
         host.status = SessionStatus.THINKING
         val generation = host.nextTurnGeneration()

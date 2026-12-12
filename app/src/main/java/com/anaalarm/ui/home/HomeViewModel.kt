@@ -163,7 +163,8 @@ class HomeViewModel(
     fun toggleAlarm(alarm: AlarmEntity) {
         viewModelScope.launch {
             try {
-                com.anaalarm.alarm.mutateAlarm { applyToggle(alarm) }
+                val failure = com.anaalarm.alarm.mutateAlarm { applyToggle(alarm) }
+                if (failure != null) _notices.emit(failure)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -173,7 +174,7 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun applyToggle(alarm: AlarmEntity) {
+    private suspend fun applyToggle(alarm: AlarmEntity): HomeNotice? {
         val enabled = !alarm.enabled
         memory.setAlarmEnabled(alarm.id, enabled)
         val updated = memory.getAlarm(alarm.id) ?: alarm.copy(enabled = enabled)
@@ -184,11 +185,12 @@ class HomeViewModel(
                 // enabled. Keeping it disabled also prevents a misleading boot re-arm.
                 memory.setAlarmEnabled(alarm.id, false)
                 scheduler.cancel(updated)
-                _notices.emit(HomeNotice.ScheduleFailed(result.reason))
+                return HomeNotice.ScheduleFailed(result.reason)
             }
         } else {
             scheduler.cancel(updated)
         }
+        return null
     }
 
     companion object {

@@ -239,6 +239,11 @@ class SessionController(
             scope = scope,
             conversationEngine = conversationEngine,
             host = object : SessionTurnPipeline.Host {
+                override fun onTurnAccepted() {
+                    if (firstResponseMs == null) {
+                        firstResponseMs = (timing.nowMillis() - sessionStart).coerceAtLeast(0)
+                    }
+                }
                 override fun isTerminal() = isClosing() || activeChallenge != null || conversationFailed
                 override var status: SessionStatus
                     get() = this@SessionController.status
@@ -598,8 +603,7 @@ class SessionController(
     private fun startListeningAttempt() = listen.startListeningAttempt()
 
     private fun onUserSpeech(text: String) {
-        if (firstResponseMs == null && text.isNotBlank()) firstResponseMs = (timing.nowMillis() - sessionStart).coerceAtLeast(0)
-        if (isClosing() || challengeSolved) return
+        if (text.isBlank() || isClosing() || challengeSolved) return
         if (activeChallenge == null && status != SessionStatus.LISTENING) return
         partialUserText = ""
         microphoneLevel = 0f; speechActive = false; microphoneReady = false

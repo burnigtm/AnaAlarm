@@ -267,7 +267,7 @@
     <string name="morning_mode">Inteligência matinal</string>
     <string name="morning_ask">Sugerir</string>
     <string name="morning_auto">Automático</string>
-    <string name="morning_hint">Aprenda com as avaliações deste alarme. Tempo de resposta, sonecas e avaliações ficam no aparelho. O modo automático só ajusta a duração da saudação. Desativar apaga o histórico.</string>
+    <string name="morning_hint">Ana considera as três últimas avaliações deste alarme. São necessárias pelo menos duas e todas devem concordar. O modo automático só ajusta a duração da saudação. Tempo de resposta, sonecas e avaliações ficam no aparelho. Desativar apaga o histórico.</string>
     <string name="morning_brief">Saudação curta</string>
     <string name="morning_reset">Apagar histórico</string>
     <string name="morning_cleared">Histórico apagado</string>

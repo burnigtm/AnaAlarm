@@ -63,7 +63,7 @@ import com.anaalarm.AnaAlarmApp
 import com.anaalarm.R
 import com.anaalarm.alarm.AlarmScheduleResult
 import com.anaalarm.data.AlarmEntity
-import kotlinx.coroutines.CancellationException
+import com.anaalarm.alarm.saveEditedAlarm
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
@@ -411,32 +411,10 @@ fun AlarmEditScreen(
                         scope.launch {
                             if (saving) return@launch
                             saving = true
-                            val rollbackUnscheduledSave: suspend (Long) -> Unit = { id ->
-                                try {
-                                    if (isNew) {
-                                        app.memoryStore.deleteAlarm(id)
-                                    } else {
-                                        app.memoryStore.setAlarmEnabled(id, false)
-                                    }
-                                } catch (_: Exception) {
-                                    // Best effort: still remove any stale PendingIntents below.
-                                }
-                                runCatching {
-                                    app.alarmScheduler.cancel(
-                                        AlarmEntity(
-                                            id = id,
-                                            hour = hour,
-                                            minute = minute,
-                                            days = days,
-                                            snoozeMinutes = snooze,
-                                            enabled = true
-                                        )
-                                    )
-                                }
-                            }
                             try {
-                                val result = com.anaalarm.alarm.mutateAlarm {
-                                    val savedId = app.memoryStore.upsertAlarm(
+                                val result = app.alarmScheduler.saveEditedAlarm(
+                                    app.memoryStore,
+                                    AlarmEntity(
                                         id = if (isNew) 0 else alarmId,
                                         hour = hour,
                                         minute = minute,
@@ -450,16 +428,9 @@ fun AlarmEditScreen(
                                         learningMode = learning,
                                         briefGreeting = learning != 0 && brief
                                     )
-                                    if (learning == 0) app.memoryStore.mornings.reset(savedId)
-                                    com.anaalarm.alarm.Sunrise.close(app, savedId)
-                                    val alarm = app.memoryStore.getAlarm(savedId)
-                                    val result = alarm?.let(app.alarmScheduler::schedule)
-                                        ?: AlarmScheduleResult.Failed(
-                                            AlarmScheduleResult.Failed.Reason.SYSTEM_ERROR
-                                        )
-
-                                    if (result is AlarmScheduleResult.Failed) rollbackUnscheduledSave(savedId)
-                                    result
+                                )
+                                if (!isNew && result !is AlarmScheduleResult.Failed) {
+                                    com.anaalarm.alarm.Sunrise.close(app, alarmId)
                                 }
                                 when (result) {
                                     is AlarmScheduleResult.Scheduled -> {
@@ -502,9 +473,6 @@ fun AlarmEditScreen(
                                     }
 
                                     is AlarmScheduleResult.Failed -> {
-                                        // Never leave an enabled database row that has no system
-                                        // alarm. A failed new save is removed; an existing row is
-                                        // retained disabled so the user's edits are not lost.
                                         val message = if (
                                             result.reason == AlarmScheduleResult.Failed.Reason
                                                 .EXACT_ALARM_PERMISSION_REQUIRED
@@ -516,13 +484,6 @@ fun AlarmEditScreen(
                                         snackbar.showSnackbar(message)
                                     }
                                 }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                app.alarmScheduler.rescheduleAll()
-                                snackbar.showSnackbar(
-                                    context.getString(R.string.alarm_schedule_failed)
-                                )
                             } finally {
                                 saving = false
                             }

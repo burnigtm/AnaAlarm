@@ -267,7 +267,7 @@
     <string name="morning_mode">Morning Intelligence</string>
     <string name="morning_ask">Suggest</string>
     <string name="morning_auto">Automatic</string>
-    <string name="morning_hint">Learn from ratings for this alarm. Response time, snoozes and feedback stay on this device. Automatic adjusts only greeting length. Turning this off clears the history.</string>
+    <string name="morning_hint">Ana checks the last three ratings for this alarm. At least two are needed and all must agree. Automatic adjusts only greeting length. Response time, snoozes and ratings stay on this device. Turning this off clears the history.</string>
     <string name="morning_brief">Short greeting</string>
     <string name="morning_reset">Reset learning</string>
     <string name="morning_cleared">Learning history cleared</string>

@@ -1,6 +1,12 @@
 package com.anaalarm.data
 
 import android.content.Context
+import com.anaalarm.alarm.AlarmScheduler
+import com.anaalarm.alarm.AlarmScheduleResult
+import com.anaalarm.alarm.saveEditedAlarm
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.async
@@ -61,6 +67,7 @@ class MemoryStoreTest {
         assertNull(MorningStrategy.recommendation(listOf(positive, row)))
         assertNull(MorningStrategy.recommendation(listOf(positive, negative)))
         assertNull(MorningStrategy.recommendation(listOf(negative, negative, positive)))
+        assertEquals(true, MorningStrategy.recommendation(listOf(positive, positive, positive, negative)))
         assertEquals(false, MorningStrategy.recommendation(listOf(negative, row, negative)))
     }
 
@@ -150,6 +157,63 @@ class MemoryStoreTest {
             ),
             history
         )
+    }
+
+    @Test
+    fun `failed consent reset cannot leave a new alarm or mutate an existing alarm`() = runTest {
+        val scheduler = mockk<AlarmScheduler>(relaxed = true)
+        val original = AlarmEntity(42, 6, 0, learningMode = MorningStrategy.ASK)
+        db.alarmDao().upsert(original)
+        val row = WakeOutcome(100, original.id, false, 0, null, "finished", true)
+        memory.mornings.record(row)
+        // SQLite row triggers fire only if there is a row. Seed feedback for the next id too.
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT INTO wake_outcomes SELECT 101, 43, brief, snoozes, responseMs, outcome, helpful FROM wake_outcomes WHERE started=100"
+        )
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_reset BEFORE DELETE ON wake_outcomes BEGIN SELECT RAISE(ABORT, 'reset failed'); END"
+        )
+        for (id in listOf(0L, 42L)) {
+            assertTrue(scheduler.saveEditedAlarm(memory, AlarmEntity(id, 9, 30)) is AlarmScheduleResult.Failed)
+        }
+        assertEquals(listOf(original), memory.getEnabledAlarms())
+        assertEquals(listOf(row), memory.mornings.ratings(original.id))
+        verify(exactly = 0) { scheduler.schedule(any()) }
+    }
+
+    @Test
+    fun `registration exceptions cancel new alarms and restore prior edits before returning`() = runTest {
+        val scheduler = mockk<AlarmScheduler>(relaxed = true)
+        val old = AlarmEntity(7, 6, 30, learningMode = MorningStrategy.ASK)
+        db.alarmDao().upsert(old)
+        val row = WakeOutcome(100, old.id, false, 0, null, "finished", true)
+        memory.mornings.record(row)
+        every { scheduler.schedule(any()) } throws IllegalStateException("registration failed")
+        every { scheduler.schedule(old) } returns AlarmScheduleResult.Scheduled(java.time.LocalDateTime.now(), 123L)
+        assertTrue(scheduler.saveEditedAlarm(memory, AlarmEntity(0, 9, 0)) is AlarmScheduleResult.Failed)
+        verify { scheduler.cancel(match { it.id > 0 && it.hour == 9 }) }
+        val edit = AlarmEntity(old.id, 8, 0)
+        val failure = AlarmScheduleResult.Failed(AlarmScheduleResult.Failed.Reason.EXACT_ALARM_PERMISSION_REQUIRED)
+        every { scheduler.schedule(edit) } returns failure
+        assertEquals(failure, scheduler.saveEditedAlarm(memory, edit))
+        verify { scheduler.schedule(old) }
+        assertEquals(listOf(old), memory.getEnabledAlarms())
+        assertEquals(listOf(row), memory.mornings.ratings(old.id))
+    }
+
+    @Test
+    fun `prompt trimming keeps a pending retry without orphan replies or superseded questions`() = runTest {
+        val id = 55L
+        for (i in 0..5) {
+            memory.addMessage(id, "user", "u$i")
+            memory.addMessage(id, "assistant", "a$i")
+        }
+        memory.addMessage(id, "user", "pending")
+        assertEquals(listOf("u0", "a0", "u5", "a5", "pending"),
+            memory.getPromptHistory(id, limit = 6).map { it.content })
+        memory.addMessage(id, "user", "replacement")
+        assertEquals(listOf("u0", "a0", "u5", "a5", "replacement"),
+            memory.getPromptHistory(id, limit = 6).map { it.content })
     }
 
     @Test

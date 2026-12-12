@@ -1,5 +1,6 @@
 package com.anaalarm.data
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -94,6 +95,16 @@ class MemoryStore(
         return alarmDao.upsert(alarm)
     }
 
+    /** Commit the alarm and consent change together only if registration succeeds. */
+    internal suspend fun <T> saveAlarmAtomically(
+        draft: AlarmEntity,
+        register: (AlarmEntity) -> T
+    ): T = db.withTransaction {
+        val saved = draft.copy(id = alarmDao.upsert(draft))
+        if (saved.learningMode == MorningStrategy.OFF) mornings.reset(saved.id)
+        register(saved)
+    }
+
     suspend fun deleteAlarm(id: Long) {
         alarmDao.getById(id)?.let { alarmDao.delete(it) }
     }
@@ -128,12 +139,28 @@ class MemoryStore(
      * across a long session, so the provider's prompt cache keeps hitting.
      */
     suspend fun getPromptHistory(sessionId: Long, limit: Int = 20, pinned: Int = 2): List<ChatMessage> {
+        if (limit <= 0) return emptyList()
         val recent = messageDao.getLastMessages(sessionId, limit).reversed()
-        if (recent.size < limit || pinned <= 0) return recent.map { ChatMessage(it.role, it.content) }
-        val head = messageDao.getFirstMessages(sessionId, pinned.coerceAtMost(limit))
-        val headIds = head.mapTo(HashSet()) { it.id }
-        val tail = recent.filterNot { it.id in headIds }.takeLast(limit - head.size)
-        return (head + tail).map { ChatMessage(it.role, it.content) }
+        val rows = if (recent.size < limit || pinned <= 0) recent else {
+            val head = messageDao.getFirstMessages(sessionId, pinned.coerceAtMost(limit))
+            val headIds = head.mapTo(HashSet()) { it.id }
+            head + recent.filterNot { it.id in headIds }.takeLast(limit - head.size)
+        }
+
+        // A failed turn can leave a pending user row. Never join the greeting to
+        // an orphan assistant reply or replay a superseded question on a retry.
+        val turns = mutableListOf<ChatMessage>()
+        for (row in rows) {
+            val last = turns.lastOrNull()?.role
+            when (row.role) {
+                "user" -> {
+                    if (last == "user") turns.removeAt(turns.lastIndex)
+                    turns += ChatMessage(row.role, row.content)
+                }
+                "assistant" -> if (last == "user") turns += ChatMessage(row.role, row.content)
+            }
+        }
+        return turns
     }
 
     suspend fun clearSession(sessionId: Long) = messageDao.clearSession(sessionId)

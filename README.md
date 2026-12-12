@@ -132,7 +132,7 @@ A longer walkthrough with every major screen is in [docs/PRODUCT_TOUR.md](docs/P
 
 **Gradual sunrise.** Edit an alarm and choose 5, 10, 15 or 30 minutes. The screen gradually brightens in silence. Closing the scene keeps the alarm armed. The phone needs notification and full-screen access to show the preview while locked. The preview is optional and may be skipped before the first unlock after reboot or when Android blocks it. Pick Meadow birds or Ocean chimes for the alarm itself, or keep your existing ringtone.
 
-**Morning Intelligence.** On a conversation alarm, select Suggest or Automatic. Try the short greeting and rate it on Home after a session. Two consistent ratings can prompt a change. Automatic can adjust greeting length on that alarm. You can undo it, clear the history or turn learning off. Learning is local and separate from conversation memory.
+**Morning Intelligence.** On a conversation alarm, select Suggest or Automatic. Try the short greeting and rate it on Home after a session. Ana checks up to three recent ratings and needs at least two. All must favor the same greeting style. Automatic can adjust greeting length on that alarm. You can undo it, clear the history or turn learning off. Learning is local and separate from conversation memory.
 
 **Morning trails.** Scroll down on Home, then tap **I’m up** or finish a habit. Pick a route in a seven-chapter adventure that loops after the final chapter. Your choice changes the next scene and any enabled sunrise. Missing a day keeps your place. The story works offline in English and Brazilian Portuguese.
 

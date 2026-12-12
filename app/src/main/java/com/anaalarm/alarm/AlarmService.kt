@@ -11,10 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
-import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -49,7 +47,6 @@ class AlarmService : Service() {
     private var activeNotificationId = -1
     private var fallbackActive = false
     private val ringtonePreparation = PlaybackPreparationGate<MediaPlayer>(::releasePlayer)
-    private var toneGenerator: ToneGenerator? = null
     private var vibrator: Vibrator? = null
     private var playbackWakeLock: PowerManager.WakeLock? = null
     private var deliveryStartedAtNanos = 0L
@@ -57,15 +54,8 @@ class AlarmService : Service() {
     private val ringtoneExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "AnaAlarm-ringtone").apply { isDaemon = true }
     }
-    private val repeatTone = object : Runnable {
-        override fun run() {
-            if (!fallbackActive) return
-            val accepted = runCatching {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 1_000) == true
-            }.getOrDefault(false)
-            if (accepted) recordFirstAudio("generated_tone")
-            handler.postDelayed(this, 1_500)
-        }
+    private val generatedTone by lazy {
+        GeneratedAlarmTone(handler, onAccepted = { recordFirstAudio("generated_tone") })
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -206,7 +196,7 @@ class AlarmService : Service() {
         startVibration()
         // Give the user immediate sound while the configured ringtone is prepared off the
         // service main path. The generated tone remains active if the provider is slow or fails.
-        startGeneratedTone()
+        generatedTone.start()
 
         ringtoneExecutor.execute {
             // Room lookup + ContentProvider open belong on this worker — never the service/main path.
@@ -279,7 +269,7 @@ class AlarmService : Service() {
             runCatching { prepared.start() }
                 .onSuccess {
                     recordFirstAudio("ringtone")
-                    stopGeneratedTone()
+                    generatedTone.stop()
                 }
                 .onFailure { error ->
                     Log.e(TAG, "Prepared alarm sound failed; keeping generated tone", error)
@@ -290,7 +280,7 @@ class AlarmService : Service() {
             Log.e(TAG, "Alarm MediaPlayer error what=$what extra=$extra")
             handler.post {
                 if (ringtonePreparation.releaseIfOwned(preparationToken, failedPlayer)) {
-                    if (fallbackActive && toneGenerator == null) startGeneratedTone()
+                    if (fallbackActive) generatedTone.start()
                 }
             }
             true
@@ -307,29 +297,6 @@ class AlarmService : Service() {
     private fun releasePlayer(player: MediaPlayer) {
         runCatching { if (player.isPlaying) player.stop() }
         runCatching { player.release() }
-    }
-
-    private fun startGeneratedTone() {
-        if (toneGenerator != null) return
-        runCatching {
-            toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-            // Both callers run on the service main thread. Queue only the repeats.
-            repeatTone.run()
-        }.onFailure { error ->
-            Log.e(TAG, "Generated alarm tone also failed", error)
-            com.anaalarm.sentinel.SentinelEvents.record(com.anaalarm.sentinel.EventCode.ALARM_PLAYBACK_FAILED,
-                com.anaalarm.sentinel.EventOutcome.FAILED)
-            toneGenerator = null
-        }
-    }
-
-    private fun stopGeneratedTone() {
-        handler.removeCallbacks(repeatTone)
-        toneGenerator?.let { tone ->
-            runCatching { tone.stopTone() }
-            runCatching { tone.release() }
-        }
-        toneGenerator = null
     }
 
     private fun recordFirstAudio(path: String) {
@@ -377,16 +344,15 @@ class AlarmService : Service() {
 
     private fun stopFallbackAlarm() {
         fallbackActiveForTest = false
-        if (!fallbackActive && !ringtonePreparation.hasAttachment() && toneGenerator == null &&
+        if (!fallbackActive && !ringtonePreparation.hasAttachment() && !generatedTone.active &&
             vibrator == null &&
             playbackWakeLock == null
         ) {
             return
         }
         fallbackActive = false
-        handler.removeCallbacks(repeatTone)
         ringtonePreparation.invalidate()
-        stopGeneratedTone()
+        generatedTone.stop()
         runCatching { vibrator?.cancel() }
         vibrator = null
         playbackWakeLock?.let { wakeLock ->

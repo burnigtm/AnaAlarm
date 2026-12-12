@@ -151,8 +151,7 @@ class ConversationEngineTest {
             listOf(
                 ChatMessageItem("user", "Please begin the wake-up greeting now."),
                 ChatMessageItem("assistant", "Hi!"),
-                ChatMessageItem("user", "I will call mom today"),
-                ChatMessageItem("user", PromptBuilder.buildEndPrompt())
+                ChatMessageItem("user", "I will call mom today\n\n" + PromptBuilder.buildEndPrompt())
             ),
             inputSlot.captured
         )
@@ -473,6 +472,54 @@ class ConversationEngineTest {
         assertTrue(sentInstructions.first().contains("likes tea"))
         assertFalse(sentInstructions.last().contains("likes tea"))
         assertFalse(sentInstructions.last().contains("called mom"))
+    }
+
+    @Test
+    fun `revoking consent while loading a recap discards the result before sending`() = runTest {
+        val prefs = kotlinx.coroutines.flow.MutableStateFlow(AppSettings(memoryEnabled = true))
+        every { settingsStore.settings } returns prefs
+        coEvery { memory.yesterdaySummary() } coAnswers {
+            prefs.value = prefs.value.copy(memoryEnabled = false)
+            "discard me"
+        }
+        val sent = slot<String>()
+        coEvery { client.respond(capture(sent), any()) } returns reply("hello")
+        engine.startSession(now)
+        assertFalse("discard me" in sent.captured)
+    }
+
+    @Test
+    fun `restoring consent reloads yesterday from storage even if the session began opted out`() = runTest {
+        val prefs = kotlinx.coroutines.flow.MutableStateFlow(AppSettings(memoryEnabled = false))
+        every { settingsStore.settings } returns prefs
+        val sent = mutableListOf<String>()
+        coEvery { client.respond(capture(sent), any()) } returns reply("hello")
+        engine.startSession(now)
+        coVerify(exactly = 0) { memory.yesterdaySummary() }
+        prefs.value = prefs.value.copy(memoryEnabled = true)
+        engine.respond("one")
+        prefs.value = prefs.value.copy(memoryEnabled = false)
+        engine.respond("two")
+        coEvery { memory.yesterdaySummary() } returns "new recap"
+        prefs.value = prefs.value.copy(memoryEnabled = true)
+        engine.respond("three")
+        assertTrue("called mom" in sent[1])
+        assertFalse("called mom" in sent[2])
+        assertTrue("new recap" in sent[3] && "called mom" !in sent[3])
+        coVerify(exactly = 2) { memory.yesterdaySummary() }
+    }
+
+    @Test
+    fun `a new question replaces an unanswered one in streaming and normal prompts`() = runTest {
+        val sent = mutableListOf<List<ChatMessageItem>>()
+        coEvery { client.respond(any(), capture(sent)) } returns reply("ok")
+        coEvery { client.streamRespond(any(), capture(sent), any(), any()) } returns reply("ok")
+        engine.startSession(now)
+        coEvery { memory.getPromptHistory(any()) } returns listOf(ChatMessage("user", "stale"))
+        engine.respond("new")
+        engine.respondStreaming("other") {}
+        assertEquals(listOf(ChatMessageItem("user", "new")), sent[1])
+        assertEquals(listOf(ChatMessageItem("user", "other")), sent[2])
     }
 
     @Test

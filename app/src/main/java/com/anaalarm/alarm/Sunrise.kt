@@ -22,7 +22,13 @@ internal object Sunrise {
     private const val CHANNEL = "silent_sunrise"
     private const val NOTICE = 527
     val options = listOf(0, 5, 10, 15, 30)
-    val visible = MutableStateFlow<Long?>(null)
+    // Identity belongs to a particular activity instance, even for the same alarm.
+    class Preview(val alarmId: Long)
+    val visible = MutableStateFlow<Preview?>(null)
+
+    fun release(context: Context, preview: Preview) {
+        if (visible.compareAndSet(preview, null)) dismissNotice(context, preview.alarmId)
+    }
 
     fun start(end: Long, minutes: Int): Long? =
         if (minutes in options && minutes > 0) end - minutes * 60_000L else null
@@ -42,7 +48,11 @@ internal object Sunrise {
     }
 
     fun close(context: Context, id: Long) {
-        visible.compareAndSet(id, null)
+        visible.value?.takeIf { it.alarmId == id }?.let { visible.compareAndSet(it, null) }
+        dismissNotice(context, id)
+    }
+
+    private fun dismissNotice(context: Context, id: Long) {
         runCatching { context.getSystemService(NotificationManager::class.java)?.cancel("dawn$id", NOTICE) }
     }
 

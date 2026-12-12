@@ -108,11 +108,11 @@ private fun DrawScope.tree(base: Offset, height: Float, shade: Color) {
 }
 
 class SunriseActivity : ComponentActivity() {
-    private var id = -1L
+    private var ownedPreview: Sunrise.Preview? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as AnaAlarmApp
-        id = intent.getLongExtra(Sunrise.ID, -1)
+        val id = intent.getLongExtra(Sunrise.ID, -1)
         val end = intent.getLongExtra(Sunrise.END, 0)
         val minutes = intent.getIntExtra(Sunrise.LEAD, 0)
         val start = Sunrise.start(end, minutes) ?: return finish()
@@ -133,7 +133,9 @@ class SunriseActivity : ComponentActivity() {
                 val day = Instant.ofEpochMilli(end).atZone(ZoneId.systemDefault()).toLocalDate()
                 val ridge = app.memoryStore.mornings.scenery(day.toString())?.choice == 1
                 val buddy = app.settingsStore.settings.first().avatar
-                if (AlarmService.isRinging || !Sunrise.visible.compareAndSet(null, id)) return@launch
+                val preview = Sunrise.Preview(id)
+                if (AlarmService.isRinging || !Sunrise.visible.compareAndSet(null, preview)) return@launch
+                ownedPreview = preview
                 val label = android.text.format.DateFormat.getTimeFormat(this@SunriseActivity).format(java.util.Date(end))
                 var progress by mutableFloatStateOf(0f)
                 // Older frameworks can dispatch a full-screen intent while still asleep.
@@ -141,7 +143,7 @@ class SunriseActivity : ComponentActivity() {
                 if (android.os.Build.VERSION.SDK_INT == 26) {
                     window.decorView.postDelayed({
                         val power = getSystemService(android.os.PowerManager::class.java)
-                        if (!isFinishing && !isDestroyed && Sunrise.visible.value == id && power != null && !power.isInteractive) {
+                        if (!isFinishing && !isDestroyed && Sunrise.visible.value === preview && power != null && !power.isInteractive) {
                             @Suppress("DEPRECATION")
                             val wake = power.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK or
                                 android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "anaalarm:dawn")
@@ -161,7 +163,7 @@ class SunriseActivity : ComponentActivity() {
                         }
                     }
                 }
-                while (Sunrise.visible.value == id && !AlarmService.isRinging) {
+                while (Sunrise.visible.value === preview && !AlarmService.isRinging) {
                     val now = System.currentTimeMillis()
                     if (now !in start until end) break
                     progress = (now - start).toFloat() / (end - start)
@@ -177,7 +179,7 @@ class SunriseActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        Sunrise.close(this, id)
+        ownedPreview?.let { Sunrise.release(this, it) }
         super.onDestroy()
     }
 }

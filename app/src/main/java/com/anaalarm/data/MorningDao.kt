@@ -27,7 +27,8 @@ object MorningStrategy {
     const val ASK = 1
     const val AUTO = 2
 
-    // Two matching explicit ratings are needed. Silence is never a negative rating.
+    // Require at least two explicit votes and unanimity among the latest three.
+    // Missing feedback is ignored. A third, conflicting vote vetoes the change.
     fun recommendation(history: List<WakeOutcome>): Boolean? {
         val votes = history.mapNotNull { row -> row.helpful?.let { it == row.brief } }.take(3)
         return votes.firstOrNull()?.takeIf { votes.size >= 2 && votes.all { vote -> vote == it } }
