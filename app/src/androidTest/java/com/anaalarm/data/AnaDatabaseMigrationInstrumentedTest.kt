@@ -44,10 +44,12 @@ class AnaDatabaseMigrationInstrumentedTest {
 
         val migrated = helper.runMigrationsAndValidate(
             TEST_DATABASE,
-            4,
+            10,
             true,
             AnaDatabase.MIGRATION_2_3,
-            AnaDatabase.MIGRATION_3_4
+            AnaDatabase.MIGRATION_3_4, AnaDatabase.MIGRATION_4_5, AnaDatabase.MIGRATION_5_6,
+            AnaDatabase.MIGRATION_6_7, AnaDatabase.MIGRATION_7_8, AnaDatabase.MIGRATION_8_9,
+            AnaDatabase.MIGRATION_9_10
         )
 
         assertEquals("6", migrated.scalar("SELECT hour FROM alarms WHERE id = 7"))
@@ -61,6 +63,19 @@ class AnaDatabaseMigrationInstrumentedTest {
         )
         assertTrue(migrated.hasIndex("index_messages_sessionId_timestamp"))
         assertTrue(migrated.hasIndex("index_messages_timestamp"))
+    }
+
+    @Test
+    fun migrateNineToTenLeavesNewFeaturesOff() {
+        helper.createDatabase(TEST_DATABASE, 9).apply {
+            execSQL("INSERT INTO alarms (id,hour,minute,days,snoozeMinutes,enabled,challengeType,maxSnoozes) VALUES (7,6,45,62,8,1,2,3)")
+            close()
+        }
+        val migrated = helper.runMigrationsAndValidate(TEST_DATABASE, 10, true, AnaDatabase.MIGRATION_9_10)
+        assertEquals("0", migrated.scalar("SELECT sunriseMinutes + learningMode + briefGreeting FROM alarms WHERE id=7"))
+        assertEquals("3", migrated.scalar("SELECT maxSnoozes FROM alarms WHERE id=7"))
+        assertEquals("0", migrated.scalar("SELECT COUNT(*) FROM adventure_days"))
+        assertEquals("0", migrated.scalar("SELECT COUNT(*) FROM wake_outcomes"))
     }
 
     @Test

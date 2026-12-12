@@ -5,10 +5,15 @@ import android.app.PendingIntent
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.anaalarm.data.AlarmEntity
+import com.anaalarm.data.AlarmSource
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,6 +31,8 @@ class AlarmSchedulerTest {
 
     private lateinit var alarmManager: AlarmManager
     private lateinit var scheduler: AlarmScheduler
+    private val rows = FakeAlarmSource()
+    private var widgetRefreshes = 0
 
     @Before
     fun setUp() {
@@ -34,9 +41,68 @@ class AlarmSchedulerTest {
         scheduler = AlarmScheduler(
             context = context,
             alarmManager = alarmManager,
-            directBootPreferencesName = TEST_DIRECT_BOOT_PREFERENCES
+            directBootPreferencesName = TEST_DIRECT_BOOT_PREFERENCES,
+            alarmSource = { rows },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            refreshWidgets = { widgetRefreshes++ }
         )
         scheduler.clearDirectBootStoreForTest()
+    }
+
+    @Test
+    fun `five minute snooze crossing autumn clock change is five elapsed minutes`() {
+        val previous = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"))
+            every { alarmManager.canScheduleExactAlarms() } returns true
+            val alarm = AlarmEntity(id = 456, hour = 1, minute = 58, snoozeMinutes = 5)
+            scheduler.schedule(alarm)
+            val first = LocalDateTime.of(2026, 11, 1, 1, 58)
+            val expected = java.time.Instant.parse("2026-11-01T06:03:00Z").toEpochMilli()
+            val standard = scheduler.scheduleSnooze(alarm, first.atZone(java.time.ZoneId.systemDefault()).toInstant()) as AlarmScheduleResult.Scheduled
+            val locked = scheduler.scheduleDirectBootSnooze(alarm.id, first.atZone(java.time.ZoneId.systemDefault()).toInstant()) as AlarmScheduleResult.Scheduled
+            assertEquals(expected, standard.triggerAtMillis)
+            assertEquals(expected, locked.triggerAtMillis)
+            for (stamp in listOf("2026-11-01T06:01:00Z", "2026-03-08T06:58:00Z")) {
+                val instant = java.time.Instant.parse(stamp)
+                val result = scheduler.scheduleSnooze(alarm, instant) as AlarmScheduleResult.Scheduled
+                assertEquals(300_000L, result.triggerAtMillis - instant.toEpochMilli())
+            }
+        } finally {
+            java.util.TimeZone.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `sunrise has a separate operation and never changes alarm clock registration`() {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        assertEquals(null, Sunrise.start(50000L, 0))
+        assertEquals(null, Sunrise.start(50000L, 11))
+        for (minutes in listOf(5, 10, 15, 30)) {
+            assertEquals((5L - minutes) * 60_000L, Sunrise.start(300_000L, minutes))
+        }
+        val then = LocalDateTime.now().plusHours(2)
+        val alarm = AlarmEntity(723, then.hour, then.minute, sunriseMinutes = 15)
+        val real = scheduler.schedule(alarm) as AlarmScheduleResult.Scheduled
+        val preview = slot<PendingIntent>()
+        verify(exactly = 1) { alarmManager.setAlarmClock(any(), any()) }
+        verify { alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, real.triggerAtMillis - 900000, capture(preview)) }
+        assertEquals(SunriseReceiver::class.java.name, shadowOf(preview.captured).savedIntent.component?.className)
+        scheduler.cancel(alarm)
+        verify { alarmManager.cancel(preview.captured) }
+    }
+
+    @Test
+    fun `preview registration failure preserves real alarm and snooze skips sunrise`() {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        every { alarmManager.setExactAndAllowWhileIdle(any(), any(), any()) } throws SecurityException()
+        val then = LocalDateTime.now().plusHours(2)
+        val alarm = AlarmEntity(724, then.hour, then.minute, sunriseMinutes = 30)
+        val real = scheduler.schedule(alarm)
+        assertTrue(real is AlarmScheduleResult.Scheduled)
+        assertTrue(scheduler.scheduleSnooze(alarm) is AlarmScheduleResult.Scheduled)
+        verify(exactly = 2) { alarmManager.setAlarmClock(any(), any()) }
+        verify(exactly = 1) { alarmManager.setExactAndAllowWhileIdle(any(), any(), any()) }
     }
 
     @Test
@@ -112,7 +178,7 @@ class AlarmSchedulerTest {
         val now = LocalDateTime.of(2026, 8, 2, 7, 30, 45)
 
         scheduler.schedule(alarm)
-        val result = scheduler.scheduleSnooze(alarm, now)
+        val result = scheduler.scheduleSnooze(alarm, now.atZone(java.time.ZoneId.systemDefault()).toInstant())
 
         verify(exactly = 2) { alarmManager.setAlarmClock(any(), capture(operations)) }
         val regularShadow = shadowOf(operations[0])
@@ -166,8 +232,8 @@ class AlarmSchedulerTest {
         scheduler.rescheduleDirectBootNow()
         verify(exactly = 1) { alarmManager.setAlarmClock(any(), any()) }
 
-        val first = scheduler.scheduleDirectBootSnooze(71, now)
-        val second = scheduler.scheduleDirectBootSnooze(71, now.plusMinutes(12))
+        val first = scheduler.scheduleDirectBootSnooze(71, now.atZone(java.time.ZoneId.systemDefault()).toInstant())
+        val second = scheduler.scheduleDirectBootSnooze(71, now.plusMinutes(12).atZone(java.time.ZoneId.systemDefault()).toInstant())
 
         assertEquals(now.plusMinutes(12), (first as AlarmScheduleResult.Scheduled).triggerAt)
         assertEquals(now.plusMinutes(24), (second as AlarmScheduleResult.Scheduled).triggerAt)
@@ -215,16 +281,16 @@ class AlarmSchedulerTest {
         assertTrue(scheduler.canSnooze(80))
         assertEquals(
             AlarmScheduleResult.Scheduled::class,
-            scheduler.scheduleSnooze(capped, now)::class
+            scheduler.scheduleSnooze(capped, now.atZone(java.time.ZoneId.systemDefault()).toInstant())::class
         )
         assertTrue(scheduler.canSnooze(80))
         assertEquals(
             AlarmScheduleResult.Scheduled::class,
-            scheduler.scheduleSnooze(capped, now)::class
+            scheduler.scheduleSnooze(capped, now.atZone(java.time.ZoneId.systemDefault()).toInstant())::class
         )
         assertFalse(scheduler.canSnooze(80))
 
-        val third = scheduler.scheduleSnooze(capped, now)
+        val third = scheduler.scheduleSnooze(capped, now.atZone(java.time.ZoneId.systemDefault()).toInstant())
         assertEquals(
             AlarmScheduleResult.Failed.Reason.SNOOZE_LIMIT_REACHED,
             (third as AlarmScheduleResult.Failed).reason
@@ -244,7 +310,7 @@ class AlarmSchedulerTest {
         scheduler.schedule(unlimited)
 
         repeat(4) { index ->
-            val result = scheduler.scheduleSnooze(unlimited, now.plusMinutes(index * 5L))
+            val result = scheduler.scheduleSnooze(unlimited, now.plusMinutes(index * 5L).atZone(java.time.ZoneId.systemDefault()).toInstant())
             assertTrue(result is AlarmScheduleResult.Scheduled)
             assertTrue(scheduler.canSnooze(81))
         }
@@ -265,6 +331,120 @@ class AlarmSchedulerTest {
         val result = scheduler.handleDirectBootFiredAlarm(82)
         assertTrue(result is FiredAlarmResult.RepeatingRearmed)
         assertTrue(scheduler.canSnooze(82))
+    }
+
+    @Test
+    fun `unlock reconcile retires a one shot that fired while locked and does not rearm it`() = runBlocking {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        val oneShot = AlarmEntity(id = 74, hour = 7, minute = 15, days = 0)
+        rows.put(oneShot)
+        scheduler.schedule(oneShot)
+        scheduler.handleDirectBootFiredAlarm(74)
+
+        scheduler.reconcileUnlockedNow()
+
+        assertFalse(rows.get(74)!!.enabled)
+        assertTrue(scheduler.directBootSnapshot(74)!!.retirementAcknowledged)
+        verify(exactly = 1) { alarmManager.setAlarmClock(any(), any()) }
+    }
+
+    @Test
+    fun `unlocked delivery disables a one shot in storage and rearms a repeating alarm`() = runBlocking {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        rows.put(AlarmEntity(id = 75, hour = 7, minute = 0, days = 0))
+        rows.put(AlarmEntity(id = 76, hour = 7, minute = 0, days = 0b0111110))
+
+        assertEquals(FiredAlarmResult.OneShotDisabled, scheduler.handleFiredAlarm(75))
+        val repeating = scheduler.handleFiredAlarm(76)
+
+        assertFalse(rows.get(75)!!.enabled)
+        assertTrue((repeating as FiredAlarmResult.RepeatingRearmed).result is AlarmScheduleResult.Scheduled)
+        assertEquals(FiredAlarmResult.AlarmNotFound, scheduler.handleFiredAlarm(404))
+    }
+
+    @Test
+    fun `reconcile cancels alarms that disappeared from storage`() = runBlocking {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        val kept = AlarmEntity(id = 77, hour = 6, minute = 0, days = 0b0111110)
+        val deleted = AlarmEntity(id = 78, hour = 6, minute = 30, days = 0b0111110)
+        rows.put(kept)
+        scheduler.schedule(kept)
+        scheduler.schedule(deleted)
+
+        val results = scheduler.reconcileUnlockedNow()
+
+        assertEquals(1, results.size)
+        assertEquals(null, scheduler.directBootSnapshot(78))
+        assertTrue(scheduler.directBootSnapshot(77)!!.enabledForRearm)
+    }
+
+    @Test
+    fun `a schedule change refreshes the widget`() {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        widgetRefreshes = 0
+        scheduler.schedule(AlarmEntity(id = 83, hour = 7, minute = 0, days = 0b0111110))
+        assertEquals(1, widgetRefreshes)
+        scheduler.cancel(AlarmEntity(id = 83, hour = 7, minute = 0, days = 0b0111110))
+        assertEquals(2, widgetRefreshes)
+    }
+
+    @Test
+    fun `reconcile refreshes the widget once however many alarms change`() = runBlocking {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        (84L..88L).forEach { rows.put(AlarmEntity(id = it, hour = 6, minute = (it - 80).toInt(), days = 0b0111110)) }
+        scheduler.schedule(AlarmEntity(id = 89, hour = 6, minute = 0, days = 0b0111110))
+        widgetRefreshes = 0
+
+        scheduler.reconcileUnlockedNow()
+
+        assertEquals(1, widgetRefreshes)
+        verify(exactly = 6) { alarmManager.setAlarmClock(any(), any()) }
+    }
+
+    @Test
+    fun `locked boot re-arm refreshes the widget once`() {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        (90L..92L).forEach { scheduler.schedule(AlarmEntity(id = it, hour = 6, minute = 0, days = 0b0111110)) }
+        widgetRefreshes = 0
+
+        assertEquals(3, scheduler.rescheduleDirectBootNow().size)
+        assertEquals(1, widgetRefreshes)
+    }
+
+    @Test
+    fun `disabling while startup reads cannot rearm a stale copy`() = runBlocking {
+        every { alarmManager.canScheduleExactAlarms() } returns true
+        val enabled = AlarmEntity(491, 7, 20, days = 127)
+        rows.put(enabled)
+        val captured = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+        rows.onRead = { captured.complete(Unit); resume.await() }
+        val startup = scheduler.rescheduleAll()
+        captured.await()
+        val disable = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            mutateAlarm {
+                rows.setAlarmEnabled(enabled.id, false)
+                scheduler.cancel(enabled)
+            }
+        }
+        assertFalse(disable.isCompleted)
+        resume.complete(Unit)
+        startup.join()
+        disable.join()
+        assertFalse(rows.get(enabled.id)!!.enabled)
+        assertEquals(null, scheduler.directBootSnapshot(enabled.id))
+    }
+
+    private class FakeAlarmSource : AlarmSource {
+        private val alarms = linkedMapOf<Long, AlarmEntity>()
+        fun put(alarm: AlarmEntity) { alarms[alarm.id] = alarm }
+        fun get(id: Long) = alarms[id]
+        override suspend fun getAlarm(id: Long) = alarms[id]
+        override suspend fun setAlarmEnabled(id: Long, enabled: Boolean) {
+            alarms[id]?.let { alarms[id] = it.copy(enabled = enabled) }
+        }
+        var onRead: suspend () -> Unit = {}
+        override suspend fun getEnabledAlarms() = alarms.values.filter { it.enabled }.also { onRead() }
     }
 
     private companion object {

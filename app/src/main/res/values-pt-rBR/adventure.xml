@@ -1,0 +1,46 @@
+<resources>
+    <string-array name="morning_chapters">
+        <item>O sino de latão</item>
+        <item>Um sino de latão brilha entre os juncos. Há dois mapas minúsculos gravados na borda.</item>
+        <item>O sino conhecido volta com uma fita vermelha. Há um novo mapa dentro dele.</item>
+        <item>Se esse sino for de um peixe, tenho algumas perguntas.</item>
+        <item>Seguir o rio</item>
+        <item>Subir a serra</item>
+        <item>A última balsa</item>
+        <item>A neblina revela uma balsa com vela de luz estelar. O sino se encaixa no mastro.</item>
+        <item>Acima das nuvens, uma balsa flutua ao lado do pico. O sino se encaixa no mastro.</item>
+        <item>Sem capitão. Será que precisamos de carteira?</item>
+        <item>Seguir pela névoa</item>
+        <item>Pegar o vento do alto</item>
+        <item>O observatório</item>
+        <item>A balsa chega a um observatório inundado. O telescópio aponta para um céu vazio.</item>
+        <item>A balsa pousa no teto de um observatório. O telescópio aponta para um céu vazio.</item>
+        <item>Alguém perdeu uma constelação inteira.</item>
+        <item>Olhar o reflexo</item>
+        <item>Polir a lente</item>
+        <item>A ilha perdida</item>
+        <item>Na água surge uma constelação invertida. Uma estrela pisca de uma ilha.</item>
+        <item>Pela lente limpa, uma estrela desaparecida pisca de uma ilha flutuante.</item>
+        <item>Ela está enviando um sinal. Três flashes curtos e um espirro.</item>
+        <item>Remar até a praia</item>
+        <item>Soltar uma pipa até lá</item>
+        <item>Um bolso de luz</item>
+        <item>Uma estrelinha está presa em uma rede na praia. Os nós se soltam quando você cantarola.</item>
+        <item>A pipa volta com uma estrelinha presa na cauda. Os nós se soltam quando você cantarola.</item>
+        <item>Só conheço uma música. Por sorte, a estrela também.</item>
+        <item>Cantar uma canção de ninar</item>
+        <item>Tocar o sino</item>
+        <item>O caminho de casa</item>
+        <item>Sua música acende lanternas pela baía. A estrelinha quer segui-las para casa.</item>
+        <item>O sino chama pássaros luminosos. A estrelinha quer segui-los para casa.</item>
+        <item>Uma última missão para a balsa.</item>
+        <item>Navegar para oeste</item>
+        <item>Subir pelo céu</item>
+        <item>A sétima luz</item>
+        <item>No horizonte, o mar encontra o céu. A estrela volta à constelação e deixa uma pena de prata.</item>
+        <item>Na nuvem mais alta, a estrela volta à constelação e deixa uma pena de ouro.</item>
+        <item>Em algum lugar, um telescópio finalmente tem o que observar.</item>
+        <item>Enviar um mapa pelo rio</item>
+        <item>Amarrar um mapa na pipa</item>
+    </string-array>
+</resources>

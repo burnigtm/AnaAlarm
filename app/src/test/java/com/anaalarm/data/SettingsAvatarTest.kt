@@ -3,7 +3,7 @@ package com.anaalarm.data
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
-import com.anaalarm.ui.avatar.Avatars
+import com.anaalarm.model.Avatars
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

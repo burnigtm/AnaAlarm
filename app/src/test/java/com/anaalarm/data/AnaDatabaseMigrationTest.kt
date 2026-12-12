@@ -27,7 +27,7 @@ class AnaDatabaseMigrationTest {
     }
 
     @Test
-    fun `migration one to seven preserves data and creates retention indexes`() = runTest {
+    fun `migration one to ten preserves data and creates retention indexes`() = runTest {
         context.deleteDatabase(TEST_DATABASE)
         createVersionOneDatabase().use { helper ->
             helper.writableDatabase.apply {
@@ -53,7 +53,8 @@ class AnaDatabaseMigrationTest {
                 AnaDatabase.MIGRATION_5_6,
                 AnaDatabase.MIGRATION_6_7,
                 AnaDatabase.MIGRATION_7_8,
-                AnaDatabase.MIGRATION_8_9
+                AnaDatabase.MIGRATION_8_9,
+                AnaDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()

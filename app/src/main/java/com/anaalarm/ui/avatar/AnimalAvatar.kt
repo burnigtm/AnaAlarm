@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import com.anaalarm.model.Avatars
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.floor

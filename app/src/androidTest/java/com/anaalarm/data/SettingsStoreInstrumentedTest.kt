@@ -3,7 +3,7 @@ package com.anaalarm.data
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import com.anaalarm.support.TestEnv
-import com.anaalarm.ui.avatar.Avatars
+import com.anaalarm.model.Avatars
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After

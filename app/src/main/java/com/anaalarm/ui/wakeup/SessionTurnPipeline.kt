@@ -2,6 +2,7 @@ package com.anaalarm.ui.wakeup
 
 import android.util.Log
 import com.anaalarm.AnaAlarmApp
+import com.anaalarm.ai.ApiError
 import com.anaalarm.ai.ApiException
 import com.anaalarm.ai.ConversationEngine
 import com.anaalarm.ai.stream.StreamingTurnCoordinator
@@ -30,6 +31,7 @@ internal class SessionTurnPipeline(
         var turnInFlight: Boolean
         var everSpoken: Boolean
         var activeCoordinator: StreamingTurnCoordinator?
+        fun onTurnAccepted()
         fun nextTurnGeneration(): Long
         fun currentTurnGeneration(): Long
         fun requestStop()
@@ -57,6 +59,7 @@ internal class SessionTurnPipeline(
             return
         }
         if (host.turnInFlight) return
+        host.onTurnAccepted()
         host.turnInFlight = true
         host.status = SessionStatus.THINKING
         val generation = host.nextTurnGeneration()
@@ -116,7 +119,7 @@ internal class SessionTurnPipeline(
             host.turnInFlight = false
             if (!coordinator.awaitSettled()) {
                 coordinator.dispose()
-                throw ApiException("network error")
+                throw ApiException(ApiError.Network)
             }
             if (!host.isTerminal()) host.afterSpeaking()
         } catch (e: CancellationException) {

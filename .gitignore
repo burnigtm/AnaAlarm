@@ -43,3 +43,7 @@ secrets.properties
 
 # JVM crash diagnostics
 hs_err_pid*.log
+
+# Local analysis tooling
+graphify-out/
+.serena/

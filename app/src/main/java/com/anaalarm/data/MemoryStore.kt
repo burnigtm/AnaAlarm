@@ -1,5 +1,6 @@
 package com.anaalarm.data
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -12,7 +13,8 @@ data class ChatMessage(val role: String, val content: String)
 class MemoryStore(
     private val db: AnaDatabase,
     private val settingsStore: SettingsStore
-) {
+) : AlarmSource {
+    val mornings get() = db.morningDao()
     private val alarmDao = db.alarmDao()
     private val messageDao = db.messageDao()
     private val dailyLogDao = db.dailyLogDao()
@@ -28,6 +30,11 @@ class MemoryStore(
 
     suspend fun promptMemories(): List<CompanionMemoryEntity> = db.companionMemoryDao().promptMemories()
 
+    private val memoryRevision = AtomicLong(0L)
+
+    /** Changes after every companion-memory write; lets prompt builders cache [promptMemories]. */
+    val promptMemoryRevision: Long get() = memoryRevision.get()
+
     suspend fun remember(content: String, kind: String) {
         val clean = content.trim().take(240)
         if (clean.isBlank()) return
@@ -36,18 +43,26 @@ class MemoryStore(
             normalized = clean.lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), " "),
             kind = if (kind == "goal") "goal" else "fact"
         ))
+        memoryRevision.incrementAndGet()
     }
 
     suspend fun editMemory(id: Long, content: String) {
         require(content.isNotBlank())
         db.companionMemoryDao().edit(id, content.trim().take(240), System.currentTimeMillis())
+        memoryRevision.incrementAndGet()
     }
 
-    suspend fun forgetMemory(id: Long) = db.companionMemoryDao().forget(id)
+    suspend fun forgetMemory(id: Long) {
+        db.companionMemoryDao().forget(id)
+        memoryRevision.incrementAndGet()
+    }
     suspend fun exportableMemories(): List<CompanionMemoryEntity> = db.companionMemoryDao().exportAll()
-    suspend fun restoreMemory(entry: CompanionMemoryEntity) = db.companionMemoryDao().insert(entry.copy(id = 0))
+    suspend fun restoreMemory(entry: CompanionMemoryEntity) {
+        db.companionMemoryDao().insert(entry.copy(id = 0))
+        memoryRevision.incrementAndGet()
+    }
 
-    suspend fun getAlarm(id: Long): AlarmEntity? = alarmDao.getById(id)
+    override suspend fun getAlarm(id: Long): AlarmEntity? = alarmDao.getById(id)
 
     suspend fun upsertAlarm(
         id: Long,
@@ -58,7 +73,10 @@ class MemoryStore(
         enabled: Boolean,
         challengeType: Int = 0,
         maxSnoozes: Int = 0,
-        ringtoneUri: String? = null
+        ringtoneUri: String? = null,
+        sunriseMinutes: Int = 0,
+        learningMode: Int = 0,
+        briefGreeting: Boolean = false
     ): Long {
         val alarm = AlarmEntity(
             id = id,
@@ -69,18 +87,31 @@ class MemoryStore(
             enabled = enabled,
             challengeType = challengeType,
             maxSnoozes = maxSnoozes,
-            ringtoneUri = ringtoneUri
+            ringtoneUri = ringtoneUri,
+            sunriseMinutes = sunriseMinutes,
+            learningMode = learningMode,
+            briefGreeting = briefGreeting
         )
         return alarmDao.upsert(alarm)
+    }
+
+    /** Commit the alarm and consent change together only if registration succeeds. */
+    internal suspend fun <T> saveAlarmAtomically(
+        draft: AlarmEntity,
+        register: (AlarmEntity) -> T
+    ): T = db.withTransaction {
+        val saved = draft.copy(id = alarmDao.upsert(draft))
+        if (saved.learningMode == MorningStrategy.OFF) mornings.reset(saved.id)
+        register(saved)
     }
 
     suspend fun deleteAlarm(id: Long) {
         alarmDao.getById(id)?.let { alarmDao.delete(it) }
     }
 
-    suspend fun setAlarmEnabled(id: Long, enabled: Boolean) = alarmDao.setEnabled(id, enabled)
+    override suspend fun setAlarmEnabled(id: Long, enabled: Boolean) = alarmDao.setEnabled(id, enabled)
 
-    suspend fun getEnabledAlarms(): List<AlarmEntity> = alarmDao.getEnabled()
+    override suspend fun getEnabledAlarms(): List<AlarmEntity> = alarmDao.getEnabled()
 
     suspend fun beginSession(): Long = lastSessionId.updateAndGet { previous ->
         maxOf(System.currentTimeMillis(), previous + 1L)
@@ -100,6 +131,36 @@ class MemoryStore(
     suspend fun getSessionHistory(sessionId: Long, limit: Int = 20): List<ChatMessage> {
         val messages = messageDao.getLastMessages(sessionId, limit)
         return messages.reversed().map { ChatMessage(it.role, it.content) }
+    }
+
+    /**
+     * Model input history: the first [pinned] rows (the opening greeting exchange) followed by the
+     * newest rows, [limit] in total. Keeping the opening rows makes the request prefix stable
+     * across a long session, so the provider's prompt cache keeps hitting.
+     */
+    suspend fun getPromptHistory(sessionId: Long, limit: Int = 20, pinned: Int = 2): List<ChatMessage> {
+        if (limit <= 0) return emptyList()
+        val recent = messageDao.getLastMessages(sessionId, limit).reversed()
+        val rows = if (recent.size < limit || pinned <= 0) recent else {
+            val head = messageDao.getFirstMessages(sessionId, pinned.coerceAtMost(limit))
+            val headIds = head.mapTo(HashSet()) { it.id }
+            head + recent.filterNot { it.id in headIds }.takeLast(limit - head.size)
+        }
+
+        // A failed turn can leave a pending user row. Never join the greeting to
+        // an orphan assistant reply or replay a superseded question on a retry.
+        val turns = mutableListOf<ChatMessage>()
+        for (row in rows) {
+            val last = turns.lastOrNull()?.role
+            when (row.role) {
+                "user" -> {
+                    if (last == "user") turns.removeAt(turns.lastIndex)
+                    turns += ChatMessage(row.role, row.content)
+                }
+                "assistant" -> if (last == "user") turns += ChatMessage(row.role, row.content)
+            }
+        }
+        return turns
     }
 
     suspend fun clearSession(sessionId: Long) = messageDao.clearSession(sessionId)

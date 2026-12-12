@@ -1,5 +1,6 @@
 package com.anaalarm.ui.avatar
 
+import com.anaalarm.model.Avatars
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue

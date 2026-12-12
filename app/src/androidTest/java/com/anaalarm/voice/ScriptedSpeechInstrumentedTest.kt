@@ -21,10 +21,21 @@ class ScriptedSpeechInstrumentedTest {
     private var tts: TtsManager? = null
     private fun main(action: () -> Unit) = InstrumentationRegistry.getInstrumentation().runOnMainSync(action)
     @Before fun before() {
-        ScriptedRecognition.reset(); ScriptedTts.reset()
-        input = SpeechListener(TestEnv.context, { true }, ComponentName(TestEnv.context, ScriptedRecognitionService::class.java))
+        main {
+            ScriptedRecognition.reset()
+            ScriptedTts.reset()
+            input = SpeechListener(TestEnv.context, { true }, ComponentName(TestEnv.context, ScriptedRecognitionService::class.java))
+        }
     }
-    @After fun after() { input.destroy(); tts?.shutdown() }
+    @After fun after() {
+        // Off-main destroy posts work. Finish tearing down the previous client
+        // before the next test resets the shared service and starts a new bind.
+        main {
+            input.destroy()
+            tts?.shutdown()
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+    }
     private fun start(language: String = "en-US") {
         main { input.startListening(language) }
         assertTrue("scripted recognizer did not bind", TestEnv.waitUntil { ScriptedRecognition.callback != null })

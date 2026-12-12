@@ -66,7 +66,7 @@ import com.anaalarm.AnaAlarmApp
 import com.anaalarm.R
 import com.anaalarm.ui.avatar.AnimalAvatar
 import com.anaalarm.ui.avatar.AvatarMood
-import com.anaalarm.ui.avatar.Avatars
+import com.anaalarm.model.Avatars
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch

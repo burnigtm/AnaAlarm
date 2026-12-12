@@ -1,6 +1,5 @@
 package com.anaalarm.voice
 
-import com.anaalarm.ui.wakeup.SessionPhrases
 import java.text.Normalizer
 import java.util.Locale
 

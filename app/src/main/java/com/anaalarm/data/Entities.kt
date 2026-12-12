@@ -36,7 +36,10 @@ data class AlarmEntity(
     /** Maximum snoozes per firing; 0 means unlimited. */
     val maxSnoozes: Int = 0,
     /** Custom alarm sound; null uses the system default alarm sound. */
-    val ringtoneUri: String? = null
+    val ringtoneUri: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val sunriseMinutes: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val learningMode: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val briefGreeting: Boolean = false
 ) {
     val timeMinutes: Int get() = hour * 60 + minute
 }

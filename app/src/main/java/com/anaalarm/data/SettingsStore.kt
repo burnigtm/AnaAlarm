@@ -38,12 +38,13 @@ data class AppSettings(
     val voicePitch: Float = 1.05f,
     val voiceRate: Float = 1.0f,
     /**
-     * One of [com.anaalarm.ui.avatar.Avatars.ALL]; the animated wake-up buddy rendered on the
+     * One of [com.anaalarm.model.Avatars.ALL]; the animated wake-up buddy rendered on the
      * wake-up screen, challenge dialog, home recap and settings previews. Parsed defensively
-     * with [com.anaalarm.ui.avatar.Avatars.from] everywhere it is consumed.
+     * with [com.anaalarm.model.Avatars.from] everywhere it is consumed.
      */
+    val storyDialogue: Boolean = false,
     val memoryEnabled: Boolean = true,
-    val avatar: String = com.anaalarm.ui.avatar.Avatars.DEFAULT
+    val avatar: String = com.anaalarm.model.Avatars.DEFAULT
 )
 
 object SessionModes {
@@ -103,6 +104,7 @@ class SettingsStore internal constructor(
         val TONE = stringPreferencesKey("tone")
         val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         val VOICE_RATE = floatPreferencesKey("voice_rate")
+        val STORY_DIALOGUE = booleanPreferencesKey("story_dialogue")
         val MEMORY_ENABLED = booleanPreferencesKey("memory_enabled")
         val AVATAR = stringPreferencesKey("avatar")
     }
@@ -122,10 +124,15 @@ class SettingsStore internal constructor(
             tone = p[Keys.TONE] ?: Tones.UPBEAT,
             voicePitch = p[Keys.VOICE_PITCH] ?: 1.05f,
             voiceRate = p[Keys.VOICE_RATE] ?: 1.0f,
+            storyDialogue = p[Keys.STORY_DIALOGUE] ?: false,
             memoryEnabled = p[Keys.MEMORY_ENABLED] ?: true,
-            avatar = com.anaalarm.ui.avatar.Avatars.from(p[Keys.AVATAR])
+            avatar = com.anaalarm.model.Avatars.from(p[Keys.AVATAR])
         )
     }.flowOn(Dispatchers.IO)
+
+    suspend fun setStoryDialogue(enabled: Boolean) {
+        dataStore.edit { it[Keys.STORY_DIALOGUE] = enabled }
+    }
 
     suspend fun update(
         sessionMode: String? = null,
@@ -170,7 +177,7 @@ class SettingsStore internal constructor(
             voicePitch?.let { p[Keys.VOICE_PITCH] = it }
             voiceRate?.let { p[Keys.VOICE_RATE] = it }
             memoryEnabled?.let { p[Keys.MEMORY_ENABLED] = it }
-            avatar?.let { p[Keys.AVATAR] = com.anaalarm.ui.avatar.Avatars.from(it) }
+            avatar?.let { p[Keys.AVATAR] = com.anaalarm.model.Avatars.from(it) }
         }
         writtenSecret?.let { cachedApiKey = it }
     }

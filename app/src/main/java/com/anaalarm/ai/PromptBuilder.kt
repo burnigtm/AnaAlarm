@@ -74,10 +74,10 @@ object PromptBuilder {
      * Tells Ana which animated buddy is drawn on the wake-up screen so she can cheer the user
      * on together with it. Unknown species values fall back to the default cheetah.
      */
-    fun buddyLine(avatar: String): String = when (com.anaalarm.ui.avatar.Avatars.from(avatar)) {
-        com.anaalarm.ui.avatar.Avatars.DINO ->
+    fun buddyLine(avatar: String): String = when (com.anaalarm.model.Avatars.from(avatar)) {
+        com.anaalarm.model.Avatars.DINO ->
             "Wake-up buddy: Dax the dino, drawn on screen next to you."
-        com.anaalarm.ui.avatar.Avatars.ZEBRA ->
+        com.anaalarm.model.Avatars.ZEBRA ->
             "Wake-up buddy: Zuri the zebra, drawn on screen next to you."
         else ->
             "Wake-up buddy: Kiko the cheetah, drawn on screen next to you."

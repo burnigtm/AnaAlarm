@@ -16,13 +16,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SessionRecordEntity::class,
         HabitEventEntity::class,
         CompanionMemoryEntity::class,
-        DailyPriorityEntity::class
+        DailyPriorityEntity::class, AdventureDay::class, WakeOutcome::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class AnaDatabase : RoomDatabase() {
 
+    abstract fun morningDao(): MorningDao
     abstract fun dailyPriorityDao(): DailyPriorityDao
     abstract fun alarmDao(): AlarmDao
     abstract fun messageDao(): MessageDao
@@ -51,7 +52,7 @@ abstract class AnaDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9, MIGRATION_9_10
                     )
                     .addCallback(rawMessageRetentionCallback())
                     .addCallback(usageRetentionCallback())
@@ -202,6 +203,16 @@ abstract class AnaDatabase : RoomDatabase() {
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `daily_priorities` (`date` TEXT NOT NULL, `content` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`date`))")
+            }
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (column in listOf("sunriseMinutes", "learningMode", "briefGreeting")) {
+                    db.execSQL("ALTER TABLE alarms ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")
+                }
+                db.execSQL("CREATE TABLE adventure_days (date TEXT NOT NULL PRIMARY KEY, chapter INTEGER NOT NULL, previousChoice INTEGER NOT NULL, choice INTEGER)")
+                db.execSQL("CREATE TABLE wake_outcomes (started INTEGER NOT NULL PRIMARY KEY, alarmId INTEGER NOT NULL, brief INTEGER NOT NULL, snoozes INTEGER NOT NULL, responseMs INTEGER, outcome TEXT NOT NULL, helpful INTEGER)")
             }
         }
 

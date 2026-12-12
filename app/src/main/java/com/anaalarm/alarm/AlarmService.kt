@@ -11,10 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
-import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -49,7 +47,6 @@ class AlarmService : Service() {
     private var activeNotificationId = -1
     private var fallbackActive = false
     private val ringtonePreparation = PlaybackPreparationGate<MediaPlayer>(::releasePlayer)
-    private var toneGenerator: ToneGenerator? = null
     private var vibrator: Vibrator? = null
     private var playbackWakeLock: PowerManager.WakeLock? = null
     private var deliveryStartedAtNanos = 0L
@@ -57,15 +54,8 @@ class AlarmService : Service() {
     private val ringtoneExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "AnaAlarm-ringtone").apply { isDaemon = true }
     }
-    private val repeatTone = object : Runnable {
-        override fun run() {
-            if (!fallbackActive) return
-            val accepted = runCatching {
-                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 1_000) == true
-            }.getOrDefault(false)
-            if (accepted) recordFirstAudio("generated_tone")
-            handler.postDelayed(this, 1_500)
-        }
+    private val generatedTone by lazy {
+        GeneratedAlarmTone(handler, onAccepted = { recordFirstAudio("generated_tone") })
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -170,6 +160,10 @@ class AlarmService : Service() {
         // second media/vibration loop for the same active alarm.
         if (alreadyRunning) return START_REDELIVER_INTENT
 
+        // The full-screen notification is already available. Start local playback
+        // before the second activity launch can queue work ahead of the first tone.
+        startFallbackAlarm(alarmId)
+        Sunrise.visible.value = null
         runCatching {
             sendWakeUp(fullScreenPending)
             Log.i(TAG, "WakeUp PendingIntent.send() ok for alarmId=$alarmId")
@@ -182,7 +176,6 @@ class AlarmService : Service() {
             }
         }
 
-        startFallbackAlarm(alarmId)
         return START_REDELIVER_INTENT
     }
 
@@ -203,7 +196,7 @@ class AlarmService : Service() {
         startVibration()
         // Give the user immediate sound while the configured ringtone is prepared off the
         // service main path. The generated tone remains active if the provider is slow or fails.
-        startGeneratedTone()
+        generatedTone.start()
 
         ringtoneExecutor.execute {
             // Room lookup + ContentProvider open belong on this worker — never the service/main path.
@@ -276,7 +269,7 @@ class AlarmService : Service() {
             runCatching { prepared.start() }
                 .onSuccess {
                     recordFirstAudio("ringtone")
-                    stopGeneratedTone()
+                    generatedTone.stop()
                 }
                 .onFailure { error ->
                     Log.e(TAG, "Prepared alarm sound failed; keeping generated tone", error)
@@ -287,7 +280,7 @@ class AlarmService : Service() {
             Log.e(TAG, "Alarm MediaPlayer error what=$what extra=$extra")
             handler.post {
                 if (ringtonePreparation.releaseIfOwned(preparationToken, failedPlayer)) {
-                    if (fallbackActive && toneGenerator == null) startGeneratedTone()
+                    if (fallbackActive) generatedTone.start()
                 }
             }
             true
@@ -304,28 +297,6 @@ class AlarmService : Service() {
     private fun releasePlayer(player: MediaPlayer) {
         runCatching { if (player.isPlaying) player.stop() }
         runCatching { player.release() }
-    }
-
-    private fun startGeneratedTone() {
-        if (toneGenerator != null) return
-        runCatching {
-            toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-            handler.post(repeatTone)
-        }.onFailure { error ->
-            Log.e(TAG, "Generated alarm tone also failed", error)
-            com.anaalarm.sentinel.SentinelEvents.record(com.anaalarm.sentinel.EventCode.ALARM_PLAYBACK_FAILED,
-                com.anaalarm.sentinel.EventOutcome.FAILED)
-            toneGenerator = null
-        }
-    }
-
-    private fun stopGeneratedTone() {
-        handler.removeCallbacks(repeatTone)
-        toneGenerator?.let { tone ->
-            runCatching { tone.stopTone() }
-            runCatching { tone.release() }
-        }
-        toneGenerator = null
     }
 
     private fun recordFirstAudio(path: String) {
@@ -373,16 +344,15 @@ class AlarmService : Service() {
 
     private fun stopFallbackAlarm() {
         fallbackActiveForTest = false
-        if (!fallbackActive && !ringtonePreparation.hasAttachment() && toneGenerator == null &&
+        if (!fallbackActive && !ringtonePreparation.hasAttachment() && !generatedTone.active &&
             vibrator == null &&
             playbackWakeLock == null
         ) {
             return
         }
         fallbackActive = false
-        handler.removeCallbacks(repeatTone)
         ringtonePreparation.invalidate()
-        stopGeneratedTone()
+        generatedTone.stop()
         runCatching { vibrator?.cancel() }
         vibrator = null
         playbackWakeLock?.let { wakeLock ->
@@ -412,7 +382,7 @@ class AlarmService : Service() {
                     } else {
                         Log.i(TAG, "Notification stop needs the challenge for alarmId=$alarmId")
                         runCatching {
-                            sendWakeUp(activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_FULL_SCREEN), alarmId))
+                            sendWakeUp(activityPendingIntent(wakeRequestCode(alarmId, WAKE_KIND_CHALLENGE), alarmId, true))
                         }.onFailure { Log.w(TAG, "Unable to open the dismissal challenge", it) }
                     }
                 }
@@ -482,8 +452,9 @@ class AlarmService : Service() {
         startForeground(notificationId, notification)
     }
 
-    private fun activityPendingIntent(requestCode: Int, alarmId: Long): PendingIntent {
+    private fun activityPendingIntent(requestCode: Int, alarmId: Long, challenge: Boolean = false): PendingIntent {
         val wakeIntent = wakeUpIntent(this, alarmId)
+        if (challenge) wakeIntent.putExtra(EXTRA_SHOW_CHALLENGE, true)
         val creatorOptions =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 ActivityOptions.makeBasic().apply {
@@ -562,7 +533,8 @@ class AlarmService : Service() {
         private var instanceRunning = false
 
         /** Process-local signal used by the end-to-end alarm contract test. */
-        internal fun isFallbackActiveForTest(): Boolean = fallbackActiveForTest
+        internal val isRinging: Boolean get() = fallbackActiveForTest
+        internal fun isFallbackActiveForTest(): Boolean = isRinging
 
         @SuppressLint("InlinedApi")
         @Suppress("DEPRECATION")
@@ -573,6 +545,8 @@ class AlarmService : Service() {
                 ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
             }
 
+        internal const val EXTRA_SHOW_CHALLENGE = "com.anaalarm.SHOW_CHALLENGE"
+        private const val WAKE_KIND_CHALLENGE = 0x3000_0000
         internal const val WAKE_KIND_FULL_SCREEN = 0x1000_0000
         internal const val WAKE_KIND_CONTENT = 0x2000_0000
 

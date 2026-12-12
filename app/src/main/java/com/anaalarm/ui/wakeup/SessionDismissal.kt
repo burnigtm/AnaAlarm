@@ -45,6 +45,7 @@ internal class SessionDismissal(
         fun nextTtsGeneration(): Long
         fun currentTtsGeneration(): Long
         fun stopAlarmFallback()
+        fun recordWake() {}
         fun onFinishedOnce()
         fun finalizeConversation()
     }
@@ -229,6 +230,7 @@ internal class SessionDismissal(
         if (!snoozed) runCatching { app.alarmScheduler.completeWakeSequence(alarmId) }
         // Explicit Stop/Snooze must silence the service even when the AI session already failed.
         host.stopAlarmFallback()
+        if (finishActivity && !snoozed) host.recordWake()
         if (finishActivity) host.onFinishedOnce()
     }
 

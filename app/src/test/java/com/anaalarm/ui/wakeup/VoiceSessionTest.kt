@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.anaalarm.AnaAlarmApp
+import com.anaalarm.R
 import com.anaalarm.ai.ConversationEngine
 import com.anaalarm.data.AlarmEntity
 import com.anaalarm.data.AppSettings
@@ -237,13 +238,20 @@ class VoiceSessionTest {
         coVerify(exactly = 0) { f.engine.startSession(any()) }
     }
     @Test fun `startup errors expose actionable messages and preserve dismissal`() = runTest {
-        for (message in listOf("no api key", "invalid api key", "ssl error", "network error", "unexpected")) {
+        val expectations = listOf(
+            com.anaalarm.ai.ApiError.NoApiKey to (R.string.no_api_key to false),
+            com.anaalarm.ai.ApiError.InvalidApiKey to (R.string.invalid_api_key to false),
+            com.anaalarm.ai.ApiError.Tls to (R.string.ssl_error to true),
+            com.anaalarm.ai.ApiError.Network to (R.string.network_error to true),
+            com.anaalarm.ai.ApiError.Provider("unexpected") to (R.string.ai_error to true)
+        )
+        for ((error, expected) in expectations) {
             val f = Fixture(backgroundScope, testScheduler)
-            coEvery { f.engine.startSession(any()) } throws com.anaalarm.ai.ApiException(message)
+            coEvery { f.engine.startSession(any()) } throws com.anaalarm.ai.ApiException(error)
             f.controller.start(); runCurrent()
             assertTrue(f.controller.conversationFailed)
-            assertFalse(f.controller.retryAvailable && message in setOf("no api key", "invalid api key"))
-            assertNotNull(f.controller.errorText)
+            assertEquals(expected.second, f.controller.retryAvailable)
+            assertEquals(f.app.getString(expected.first), f.controller.errorText)
             f.controller.requestStop(); runCurrent(); assertEquals(1, f.finishes)
             f.controller.dispose(); runCurrent()
             coVerify(exactly = 1) { f.engine.endSession() }
@@ -251,7 +259,7 @@ class VoiceSessionTest {
     }
     @Test fun `transient startup retry starts a fresh greeting and failure without speech does not silence alarm`() = runTest {
         val f = Fixture(backgroundScope, testScheduler)
-        coEvery { f.engine.startSession(any()) } throws com.anaalarm.ai.ApiException("network error") andThen "Welcome back"
+        coEvery { f.engine.startSession(any()) } throws com.anaalarm.ai.ApiException(com.anaalarm.ai.ApiError.Network) andThen "Welcome back"
         f.controller.start(); runCurrent()
         assertEquals(SessionStatus.ENDED, f.controller.status)
         assertTrue(f.controller.retryAvailable)
@@ -263,7 +271,7 @@ class VoiceSessionTest {
     }
     @Test fun `failed conversational turn speaks fallback and retry resubmits accepted input once`() = runTest {
         val f = Fixture(backgroundScope, testScheduler)
-        coEvery { f.engine.respond(any(), any()) } throws com.anaalarm.ai.ApiException("network error") andThen "Recovered"
+        coEvery { f.engine.respond(any(), any()) } throws com.anaalarm.ai.ApiException(com.anaalarm.ai.ApiError.Network) andThen "Recovered"
         ready(f); f.input.say("My plans"); runCurrent(); f.play()
         assertEquals(SessionStatus.ENDED, f.controller.status)
         f.controller.retry(); runCurrent()
@@ -457,7 +465,7 @@ class VoiceSessionTest {
         val f = Fixture(backgroundScope, testScheduler, AppSettings(streamingEnabled = true))
         coEvery { f.engine.respondStreaming(any(), any()) } coAnswers {
             secondArg<suspend (String) -> Unit>()("Here is your morning plan.")
-            throw com.anaalarm.ai.ApiException("network error")
+            throw com.anaalarm.ai.ApiException(com.anaalarm.ai.ApiError.Network)
         }
         ready(f); f.input.say("My plan"); runCurrent()
         coVerify(exactly = 1) { f.engine.respond("My plan", false) }
@@ -467,7 +475,7 @@ class VoiceSessionTest {
         assertEquals(SessionStatus.THINKING, f.controller.status)
     }
     @Test fun `stream failure after playback surfaces error without an invisible retry`() = runTest {
-        for (failure in listOf(com.anaalarm.ai.ApiException("network error"), IllegalStateException("broken stream"))) {
+        for (failure in listOf(com.anaalarm.ai.ApiException(com.anaalarm.ai.ApiError.Network), IllegalStateException("broken stream"))) {
             val f = Fixture(backgroundScope, testScheduler, AppSettings(streamingEnabled = true))
             coEvery { f.engine.respondStreaming(any(), any()) } coAnswers {
                 secondArg<suspend (String) -> Unit>()("Here is your morning plan.")

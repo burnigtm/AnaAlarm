@@ -1,6 +1,12 @@
 package com.anaalarm.alarm
 
 import android.os.Looper
+import android.os.Handler
+import android.media.ToneGenerator
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import java.time.Duration
 import androidx.test.core.app.ApplicationProvider
 import com.anaalarm.AnaAlarmApp
 import com.anaalarm.ui.wakeup.WakeUpActivity
@@ -30,6 +36,72 @@ class AlarmServiceTest {
     }
 
     private val defaultLookup = AlarmService.challengeLookup
+
+    @Test
+    fun `failed construction thrown beep and rejected beep retry without a ringtone callback`() {
+        val looper = Looper.getMainLooper()
+        val broken = mockk<ToneGenerator>(relaxed = true)
+        val rejected = mockk<ToneGenerator>(relaxed = true)
+        val working = mockk<ToneGenerator>(relaxed = true)
+        every { broken.startTone(any(), any()) } throws IllegalStateException("audio unavailable")
+        every { rejected.startTone(any(), any()) } returns false
+        every { working.startTone(any(), any()) } returns true
+        var attempts = 0
+        var accepted = 0
+        val tone = GeneratedAlarmTone(Handler(looper), { accepted++ }) {
+            when (++attempts) {
+                1 -> throw IllegalStateException("busy")
+                2 -> broken
+                3 -> rejected
+                else -> working
+            }
+        }
+        tone.start()
+        tone.start()
+        assertEquals(1, attempts)
+        shadowOf(looper).idleFor(Duration.ofMillis(4500))
+        assertEquals(4, attempts)
+        assertEquals(1, accepted)
+        verify(exactly = 1) { broken.release() }
+        verify(exactly = 1) { rejected.release() }
+        tone.stop()
+        shadowOf(looper).idleFor(Duration.ofSeconds(3))
+        assertEquals(1, accepted)
+        verify(exactly = 1) { working.release() }
+    }
+
+    @Test
+    fun `ringtone handoff or stop cancels pending construction retry`() {
+        var attempts = 0
+        val tone = GeneratedAlarmTone(Handler(Looper.getMainLooper()), {}) {
+            attempts++
+            throw IllegalStateException("busy")
+        }
+        tone.start()
+        tone.stop()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun `duplicate or obsolete sunrise cannot dismiss the current preview of the same alarm`() {
+        val original = Sunrise.Preview(12L)
+        val replacement = Sunrise.Preview(12L)
+        try {
+            assertTrue(Sunrise.visible.compareAndSet(null, original))
+            assertFalse(Sunrise.visible.compareAndSet(null, replacement))
+            Sunrise.release(app, replacement)
+            assertEquals(original, Sunrise.visible.value)
+            Sunrise.close(app, 12L)
+            assertTrue(Sunrise.visible.compareAndSet(null, replacement))
+            Sunrise.release(app, original)
+            assertEquals(replacement, Sunrise.visible.value)
+            Sunrise.release(app, replacement)
+            assertEquals(null, Sunrise.visible.value)
+        } finally {
+            Sunrise.visible.value = null
+        }
+    }
 
     @Test
     fun `wake PendingIntent request codes never collide across alarms or kinds`() {
@@ -63,6 +135,7 @@ class AlarmServiceTest {
 
         assertTrue(AlarmService.isFallbackActiveForTest())
         val opened = shadowOf(app).nextStartedActivity
+        assertTrue(opened.getBooleanExtra(AlarmService.EXTRA_SHOW_CHALLENGE, false))
         assertEquals(WakeUpActivity::class.java.name, opened.component?.className)
         assertEquals(alarmId, opened.getLongExtra(AlarmReceiver.EXTRA_ALARM_ID, -1L))
     }

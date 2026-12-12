@@ -1,5 +1,10 @@
 package com.anaalarm.alarm
 
+import android.content.Context
+import android.content.Intent
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,5 +39,35 @@ class AlarmReceiverTest {
     fun `credential storage is never selected before first unlock`() {
         assertTrue(AlarmReceiver.shouldUseDirectBootState(userUnlocked = false))
         assertFalse(AlarmReceiver.shouldUseDirectBootState(userUnlocked = true))
+    }
+
+    @Test
+    fun `startup reconcile waits only when an alarm delivery started the process`() {
+        assertEquals(0L, AlarmReceiver.startupReconcileDelayMs(deliveredThisProcess = false))
+        assertTrue(AlarmReceiver.startupReconcileDelayMs(deliveredThisProcess = true) >= 5_000L)
+    }
+
+    @Test
+    fun `an accepted delivery marks the process before any storage work`() {
+        val intent = mockk<Intent> {
+            every { action } returns AlarmReceiver.ACTION_SCHEDULED_ALARM
+            every { getLongExtra(AlarmReceiver.EXTRA_ALARM_ID, -1L) } returns 5L
+        }
+        AlarmReceiver.deliveredThisProcess = false
+        try {
+            // A non-app context returns right after marking, so no scheduler or service runs.
+            AlarmReceiver().onReceive(mockk<Context>(relaxed = true), intent)
+            assertTrue(AlarmReceiver.deliveredThisProcess)
+        } finally {
+            AlarmReceiver.deliveredThisProcess = false
+        }
+    }
+
+    @Test
+    fun `a rejected broadcast does not mark the process`() {
+        val intent = mockk<Intent> { every { action } returns "com.example.OTHER" }
+        AlarmReceiver.deliveredThisProcess = false
+        AlarmReceiver().onReceive(mockk<Context>(relaxed = true), intent)
+        assertFalse(AlarmReceiver.deliveredThisProcess)
     }
 }

@@ -2,6 +2,7 @@ package com.anaalarm.alarm
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.VisibleForTesting
 
 /**
  * Minimal alarm state that is safe to read before the user's first unlock after reboot.
@@ -87,7 +88,9 @@ internal class DirectBootAlarmStore(
             snoozeCount = existing?.snoozeCount ?: alarm.snoozeCount,
             pendingSnoozeAtMillis = existing?.pendingSnoozeAtMillis ?: alarm.pendingSnoozeAtMillis
         )
-        commitOrThrow(preferences.edit().putString(key(alarm.id), encode(stored)))
+        // Reconcile writes every snapshot via replaceEnabled() and then schedule() upserts it again;
+        // skip the blocking commit when nothing changed.
+        if (stored != existing) commitOrThrow(preferences.edit().putString(key(alarm.id), encode(stored)))
         stored
     }
 
@@ -132,8 +135,9 @@ internal class DirectBootAlarmStore(
         commitOrThrow(editor)
     }
 
-    /** Adds one snooze to the counter; returns the updated snapshot or null when unknown. */
-    fun incrementSnoozeCount(alarmId: Long): DirectBootAlarm? = synchronized(preferences) {
+    /** Adds one snooze to the counter; returns the updated snapshot or null when unknown. Production snoozes go through [recordSnooze]. */
+    @VisibleForTesting
+    internal fun incrementSnoozeCount(alarmId: Long): DirectBootAlarm? = synchronized(preferences) {
         val current = get(alarmId) ?: return null
         val updated = current.copy(snoozeCount = current.snoozeCount + 1)
         commitOrThrow(preferences.edit().putString(key(alarmId), encode(updated)))
@@ -153,7 +157,7 @@ internal class DirectBootAlarmStore(
     }
 
     fun clearPendingSnooze(alarmId: Long) = synchronized(preferences) {
-        get(alarmId)?.let { current ->
+        get(alarmId)?.takeIf { it.pendingSnoozeAtMillis != 0L }?.let { current ->
             commitOrThrow(preferences.edit().putString(key(alarmId), encode(current.copy(pendingSnoozeAtMillis = 0L))))
         }
     }
@@ -176,11 +180,19 @@ internal class DirectBootAlarmStore(
     }
 
     /** Clears the snooze counter after a fresh regular delivery of the alarm. */
-    fun resetSnoozeCount(alarmId: Long): DirectBootAlarm? = synchronized(preferences) {
+    fun resetSnoozeCount(alarmId: Long): DirectBootAlarm? = beginFiring(alarmId, retire = false)
+
+    /**
+     * Starts a fresh regular firing with one durable write: a new snooze budget and, for a
+     * one-shot ([retire]), the tombstone that keeps it from being re-armed. Runs on the alarm
+     * receiver's main thread, so an unchanged snapshot skips the blocking commit.
+     */
+    fun beginFiring(alarmId: Long, retire: Boolean): DirectBootAlarm? = synchronized(preferences) {
         val current = get(alarmId) ?: return null
         val updated = current.copy(snoozeCount = 0, pendingSnoozeAtMillis = 0L,
-            wakeSequenceComplete = false, retirementAcknowledged = false)
-        commitOrThrow(preferences.edit().putString(key(alarmId), encode(updated)))
+            wakeSequenceComplete = false, retirementAcknowledged = false,
+            enabledForRearm = current.enabledForRearm && !retire)
+        if (updated != current) commitOrThrow(preferences.edit().putString(key(alarmId), encode(updated)))
         updated
     }
 

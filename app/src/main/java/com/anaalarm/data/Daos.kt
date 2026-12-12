@@ -71,6 +71,9 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY timestamp DESC, id DESC LIMIT :limit")
     suspend fun getLastMessages(sessionId: Long, limit: Int): List<MessageEntity>
 
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC LIMIT :limit")
+    suspend fun getFirstMessages(sessionId: Long, limit: Int): List<MessageEntity>
+
     @Query("DELETE FROM messages WHERE sessionId = :sessionId")
     suspend fun clearSession(sessionId: Long)
 

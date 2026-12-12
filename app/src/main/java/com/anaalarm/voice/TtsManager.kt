@@ -45,7 +45,11 @@ class TtsManager internal constructor(
     private val requestGeneration = TtsRequestGeneration()
 
     private var pendingSpeak: SpeakRequest? = null
+    /** The granted focus request, held across consecutive utterances and streamed phrases. */
     private var focusRequest: AudioFocusRequest? = null
+    private val releaseFocusWhenIdle = Runnable {
+        if (!utterances.hasActive() && queuedUtterances.outstandingCount() == 0) abandonAudioFocus()
+    }
     private var initWatchdog: Runnable? = null
     private var raisedMusicVolume: RaisedVolume? = null
     private lateinit var tts: TextToSpeech
@@ -518,6 +522,9 @@ class TtsManager internal constructor(
     }
 
     private fun requestAudioFocus() {
+        mainHandler.removeCallbacks(releaseFocusWhenIdle)
+        // Re-requesting while held would abandon and regain focus, briefly un-ducking other audio.
+        if (focusRequest != null) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(
@@ -532,10 +539,10 @@ class TtsManager internal constructor(
                     }
                 }
                 .build()
-            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            focusRequest = req
             val granted = audioManager.requestAudioFocus(req)
             Log.d(TAG, "audioFocus granted=$granted")
+            // A denied request (e.g. during a call) is not held, so the next utterance retries.
+            if (granted == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focusRequest = req
         } else {
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
@@ -547,6 +554,7 @@ class TtsManager internal constructor(
     }
 
     private fun abandonAudioFocus() {
+        mainHandler.removeCallbacks(releaseFocusWhenIdle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
             focusRequest = null
@@ -565,12 +573,16 @@ class TtsManager internal constructor(
         raisedMusicVolume = null
     }
 
-    /** Releases focus only when no utterance — single or queued — is still outstanding. */
+    /**
+     * Releases focus once no utterance — single or queued — is outstanding, after a short grace
+     * so the gap between streamed phrases or back-to-back replies keeps other audio ducked.
+     */
     private fun abandonAudioFocusIfIdle() {
         if (utterances.hasActive() || queuedUtterances.outstandingCount() > 0) {
             return
         }
-        abandonAudioFocus()
+        mainHandler.removeCallbacks(releaseFocusWhenIdle)
+        mainHandler.postDelayed(releaseFocusWhenIdle, FOCUS_RELEASE_GRACE_MS)
     }
 
     private fun cancelInitWatchdog() {
@@ -623,6 +635,7 @@ class TtsManager internal constructor(
     companion object {
         private const val TAG = "AnaTts"
         private const val INIT_TIMEOUT_MS = 12_000L
+        internal const val FOCUS_RELEASE_GRACE_MS = 1_000L
         private val requestSequence = AtomicLong(0L)
     }
 }

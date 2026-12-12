@@ -2,6 +2,7 @@ package com.anaalarm.ui.avatar
 
 import android.content.Context
 import com.anaalarm.R
+import com.anaalarm.model.Avatars
 
 /** String resource for the localized species display name. */
 fun avatarNameRes(species: String): Int = when (species) {

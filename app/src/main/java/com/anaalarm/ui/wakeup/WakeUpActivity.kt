@@ -42,12 +42,23 @@ class WakeUpActivity : ComponentActivity() {
             check(app.ensureCredentialStorage())
             sessionViewModel.ensureSession(alarmId, voiceAvailable())
             installContent()
+            if (savedInstanceState == null) consumeChallengeRequest(intent)
         }
+    }
+
+    private fun consumeChallengeRequest(source: Intent) {
+        if (!source.getBooleanExtra(AlarmService.EXTRA_SHOW_CHALLENGE, false)) return
+        source.removeExtra(AlarmService.EXTRA_SHOW_CHALLENGE)
+        sessionViewModel.controller?.takeIf { it.activeChallenge == null }?.requestStop()
     }
 
     override fun onNewIntent(newIntent: Intent) {
         super.onNewIntent(newIntent)
         val newAlarmId = newIntent.getLongExtra(AlarmReceiver.EXTRA_ALARM_ID, -1L)
+        // A delayed challenge request must not replace a newer ringing session.
+        if (newIntent.getBooleanExtra(AlarmService.EXTRA_SHOW_CHALLENGE, false) &&
+            sessionViewModel.activeAlarmId >= 0 && newAlarmId != sessionViewModel.activeAlarmId
+        ) return
         setIntent(newIntent)
         dismissAlarmNotification(newIntent)
         val app = application as AnaAlarmApp
@@ -60,12 +71,16 @@ class WakeUpActivity : ComponentActivity() {
             transitionFromDirectBootIfUnlocked()
             return
         }
-        if (newAlarmId == sessionViewModel.activeAlarmId) return
+        if (newAlarmId == sessionViewModel.activeAlarmId) {
+            consumeChallengeRequest(newIntent)
+            return
+        }
 
         // singleTask routes overlapping alarms here. Retire the old controller without stopping
         // the service, which already owns the newer alarm, then give the new ID fresh fallback
         // ownership and isolated conversation state.
         sessionViewModel.replaceSession(newAlarmId, voiceAvailable())
+        consumeChallengeRequest(newIntent)
     }
 
     override fun onResume() {
@@ -166,7 +181,7 @@ class WakeUpActivity : ComponentActivity() {
         System.identityHashCode(sessionViewModel.controller)
     internal fun buddySpeciesForTest(): String =
         sessionViewModel.controller?.buddy
-            ?: com.anaalarm.ui.avatar.Avatars.DEFAULT
+            ?: com.anaalarm.model.Avatars.DEFAULT
 
     private fun showOverLockScreen() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {

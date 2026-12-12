@@ -25,6 +25,20 @@ class AlarmReceiver : BroadcastReceiver() {
         internal fun shouldHandleRegularScheduleAfterFire(isSnooze: Boolean): Boolean = !isSnooze
 
         internal fun shouldUseDirectBootState(userUnlocked: Boolean): Boolean = !userUnlocked
+
+        /** Set by the first accepted delivery; tells process start-up an alarm is ringing. */
+        @Volatile
+        internal var deliveredThisProcess = false
+
+        internal const val STARTUP_RECONCILE_DEFER_MS = 10_000L
+
+        /**
+         * A delivery that cold-started the process is on the path to first audio; the full
+         * reconcile is a safety net and can wait. The delivered alarm's own post-fire handling
+         * does not depend on it.
+         */
+        internal fun startupReconcileDelayMs(deliveredThisProcess: Boolean): Long =
+            if (deliveredThisProcess) STARTUP_RECONCILE_DEFER_MS else 0L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -37,6 +51,7 @@ class AlarmReceiver : BroadcastReceiver() {
             Log.w(TAG, "Ignoring alarm broadcast without a valid alarm id")
             return
         }
+        deliveredThisProcess = true
         // Capture the AlarmManager delivery boundary before direct-boot retirement/re-arming so
         // delivery-to-audio telemetry includes every synchronous receiver step.
         val deliveredAtNanos = LatencyMetrics.nowNanos()

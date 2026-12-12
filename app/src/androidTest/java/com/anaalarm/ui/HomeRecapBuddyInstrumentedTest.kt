@@ -1,6 +1,11 @@
 package com.anaalarm.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -63,6 +68,44 @@ class HomeRecapBuddyInstrumentedTest {
 
         compose.onNodeWithTag("home_recap_buddy").assertIsDisplayed()
         compose.onNodeWithText(str(R.string.recap_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun adventureWithoutHabitsPersistsSingleChoiceOffline() {
+        scenario = Screens.launchHome()
+        compose.awaitText(str(R.string.home_title))
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("story_check"))
+        compose.onNodeWithTag("story_check").performScrollTo().performClick()
+        compose.waitUntil(6000) { compose.onAllNodes(hasTestTag("story_route_1")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("story_route_1").performScrollTo().performClick()
+        compose.awaitText(str(R.string.story_return))
+        val day = runBlocking { TestEnv.app.memoryStore.mornings.latest() }
+        org.junit.Assert.assertEquals(1, day?.choice)
+        org.junit.Assert.assertEquals(0, day?.chapter)
+    }
+
+    @Test
+    fun closingSunriseLeavesTheRealAlarmArmed() {
+        val app = TestEnv.app
+        val target = java.time.LocalDateTime.now().plusMinutes(4).withSecond(0).withNano(0)
+        val end = target.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val id = runBlocking {
+            val key = app.memoryStore.upsertAlarm(0, target.hour, target.minute, 0, 5, true, sunriseMinutes = 5)
+            app.alarmScheduler.schedule(app.memoryStore.getAlarm(key)!!)
+            key
+        }
+        val intent = android.content.Intent(app, com.anaalarm.ui.morning.SunriseActivity::class.java)
+            .putExtra(com.anaalarm.alarm.Sunrise.ID, id)
+            .putExtra(com.anaalarm.alarm.Sunrise.END, end)
+            .putExtra(com.anaalarm.alarm.Sunrise.LEAD, 5)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        androidx.test.core.app.ActivityScenario.launch<com.anaalarm.ui.morning.SunriseActivity>(intent).use {
+            compose.awaitText(str(R.string.close_sunrise))
+            compose.onNodeWithText(str(R.string.close_sunrise)).performClick()
+        }
+        org.junit.Assert.assertEquals(end, TestEnv.alarmManager.nextAlarmClock?.triggerTime)
+        org.junit.Assert.assertEquals(0, app.alarmScheduler.directBootSnapshot(id)?.snoozeCount)
+        org.junit.Assert.assertTrue(runBlocking { app.memoryStore.getAlarm(id)!!.enabled })
     }
 
     @Test
