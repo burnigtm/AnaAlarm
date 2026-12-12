@@ -4,6 +4,8 @@
 > the code disagree, the code is authoritative. Claims are marked **[V]** (verified in source,
 > with a `file:line` reference) or **[I]** (inferred from naming, docs or the Graphify map).
 > The companion audit with bugs and optimizations is [AUDIT_2026-12.md](AUDIT_2026-12.md).
+> The architecture graphs (§4) were updated for the audit's A-/O- changes; `file:line` references
+> elsewhere still point at `09ec85e` and may have shifted.
 
 ## 1. Purpose and scope
 
@@ -17,7 +19,7 @@ without silencing a wake-up.
 | Package / applicationId | `com.anaalarm` (+ `.internal` for the internal build type) **[V]** `app/build.gradle.kts` |
 | minSdk / target / compile | 26 / 36 / 36 **[V]** |
 | Language / UI | Kotlin 2.x, JVM 17, Compose BOM 2024.12.01, Material 3 **[V]** |
-| Persistence | Room 2.6.1 (schema v9), DataStore Preferences, device-protected SharedPreferences **[V]** |
+| Persistence | Room 2.6.1 (schema v10), DataStore Preferences, device-protected SharedPreferences **[V]** |
 | Network | Retrofit 2.11 + OkHttp 4.12 + kotlinx.serialization → DeepSeek Responses API **[V]** |
 | DI | Manual, via `AnaAlarmApp` lazy singletons **[V]** `AnaAlarmApp.kt:24` |
 | Locales | `en`, `pt-BR` **[V]** `res/values*`, `SessionController.kt:334` |
@@ -110,8 +112,11 @@ without silencing a wake-up.
 
 ### 4.1 Package dependency graph (verified from imports)
 
-Edge labels are import counts. Red edges point from a lower layer into the UI layer or form a
-cycle; see audit A-1.
+Edge labels are import counts. Red edges are the remaining upward or cyclic references: the
+alarm layer must name `WakeUpActivity` to launch it, Sentinel reads the alarm notification
+channel, and `ai.stream` shares `ApiException`/`ResponseUsage` with `ai`. The former
+`data → ui.avatar`, `ai → ui.avatar` and `voice → ui.wakeup` edges were removed by moving
+`Avatars` to `model` and `SessionPhrases` to `voice` (audit A-1).
 
 ```mermaid
 flowchart TD
@@ -128,6 +133,7 @@ flowchart TD
     alarm[alarm]
     sent[sentinel]
     tel[telemetry]
+    model[model]
 
     root --> data & alarm & ai & voice & sent
     uiw -->|23| ava
@@ -146,15 +152,16 @@ flowchart TD
     alarm --> tel
     sent --> data & tel
     voice --> tel
+    data -->|5| model
+    ai -->|3| model
+    ava --> model
+    uiw --> model
 
     alarm -. "2 (WakeUpActivity)" .-> uiw
-    voice -. "1 (SessionPhrases)" .-> uiw
-    data -. "5 (Avatars)" .-> ava
-    ai -. "3 (Avatars)" .-> ava
     sent -. "1" .-> alarm
     stream -. "2" .-> ai
 
-    linkStyle 28,29,30,31,32,33 stroke:#d33,stroke-width:2px
+    linkStyle 32,33,34 stroke:#d33,stroke-width:2px
 ```
 
 Graphify hubs (most connected nodes): `SessionController` (83 edges), `AlarmEntity` (74),
@@ -175,16 +182,18 @@ sequenceDiagram
     participant Room as Room (MemoryStore)
 
     AM->>App: process start
-    App-->>Room: rescheduleAll() (async reconcile)
+    App->>App: post reconcile to main looper
     AM->>R: ACTION_SCHEDULED_ALARM(id)
-    R->>DB: handleDirectBootFiredAlarm (retire one-shot / re-arm repeat)
+    R->>R: deliveredThisProcess = true
+    R->>DB: handleDirectBootFiredAlarm (one write: reset budget + retire one-shot / re-arm repeat)
     R->>S: startForegroundService
     S->>S: startForeground, wake screen, notify (full-screen)
     S->>W: PendingIntent.send (BAL allowed)
     S->>S: vibrate + generated tone; ringtone prepared on worker
     R-->>Room: goAsync: handleFiredAlarm(prepared=true)
     W->>W: SessionController.start()
-    Note over App,Room: reconcile and handleFiredAlarm run concurrently (audit B-1)
+    App-->>Room: rescheduleAll(10 s delay) (async reconcile)
+    Note over App,Room: reconcile and handleFiredAlarm are serialized by a mutex (B-1); the cold-start reconcile waits 10 s (O-3)
 ```
 
 ### 4.3 Wake session state machine
@@ -223,11 +232,11 @@ stateDiagram-v2
 Stored as `v3|id|hour|minute|days|snoozeMinutes|enabled/retired|snoozeCount|maxSnoozes|ringtoneUri|pendingSnoozeAtMillis|wakeSequenceComplete|retirementAcknowledged`
 in `direct_boot_alarms` (device-protected SharedPreferences). **[V]** `alarm/DirectBootAlarmStore.kt:435`
 
-## 5. Data model (Room v9)
+## 5. Data model (Room v10)
 
 | Table | Key fields | Notes |
 |---|---|---|
-| `alarms` | id, hour, minute, days, snoozeMinutes, enabled, challengeType, maxSnoozes, ringtoneUri | Source of truth after unlock |
+| `alarms` | id, hour, minute, days, snoozeMinutes, enabled, challengeType, maxSnoozes, ringtoneUri, sunriseMinutes, learningMode, briefGreeting | Source of truth after unlock |
 | `messages` | id, sessionId, role, content, timestamp | Transient; idx (sessionId,timestamp), (timestamp) |
 | `daily_logs` | id, date (unique), summary | Recap text, ≤ 1 801 chars |
 | `daily_priorities` | date (PK), content, updatedAt | |
@@ -235,8 +244,10 @@ in `direct_boot_alarms` (device-protected SharedPreferences). **[V]** `alarm/Dir
 | `usage` | id, date, sessionId, input/output/cached/total tokens, timestamp | One row per model call |
 | `session_records` | id, startedAt, endedAt, durationMs, turns | |
 | `habit_events` | id, name, date, done | unique (name, date) |
+| `adventure_days` | date, chapter, previousChoice, choice | One unlock per local date. A pending choice stays open through missed days. |
+| `wake_outcomes` | started, alarmId, brief, snoozes, responseMs, outcome, helpful | Local only. Null feedback has no vote. |
 
-Schemas 2–9 are exported under `app/schemas/`. **[V]**
+Schemas 2–10 are exported under `app/schemas/`. **[V]**
 
 ## 6. External interface — DeepSeek Responses API
 

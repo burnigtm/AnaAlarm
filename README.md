@@ -128,6 +128,16 @@ A longer walkthrough with every major screen is in [docs/PRODUCT_TOUR.md](docs/P
 | Wake-up buddy | Animated animal (Kiko the cheetah, Dax the dino, or Zuri the zebra) on the wake-up screen, stop-challenge dialog, home recap, and in Ana's prompt |
 | Data export | One-tap encrypted export/import of logs, habits, sessions, and preferences (never the API key; device-/install-bound Keystore — not portable; alarms not included) |
 
+### Make mornings your own
+
+**Gradual sunrise.** Edit an alarm and choose 5, 10, 15 or 30 minutes. The screen gradually brightens in silence. Closing the scene keeps the alarm armed. The phone needs notification and full-screen access to show the preview while locked. The preview is optional and may be skipped before the first unlock after reboot or when Android blocks it. Pick Meadow birds or Ocean chimes for the alarm itself, or keep your existing ringtone.
+
+**Morning Intelligence.** On a conversation alarm, select Suggest or Automatic. Try the short greeting and rate it on Home after a session. Two consistent ratings can prompt a change. Automatic can adjust greeting length on that alarm. You can undo it, clear the history or turn learning off. Learning is local and separate from conversation memory.
+
+**Morning trails.** Scroll down on Home, then tap **I’m up** or finish a habit. Pick a route in a seven-chapter adventure that loops after the final chapter. Your choice changes the next scene and any enabled sunrise. Missing a day keeps your place. The story works offline in English and Brazilian Portuguese.
+
+**Optional dialogue.** Under Adventure settings, enable Extra AI dialogue, then tap **A word from** your buddy during a chapter to request a short reaction using your own DeepSeek credits. Scrolling past the story never spends credits. Only fictional scene context and language are needed. You can choose a path immediately even when the network is unavailable. Story history and learning records stay on this installation and are excluded from encrypted exports.
+
 ## 4. How it works under the hood
 
 ```
